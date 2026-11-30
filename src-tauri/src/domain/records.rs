@@ -50,6 +50,9 @@ pub struct TaskItem {
     /// Carpeta o espacio de ClickUp. Las listas de un mismo grupo comparten estados.
     #[serde(default)]
     pub clickup_group: String,
+    /// Id de la tarea padre en ClickUp, con el prefijo `clickup:`. Vacío si es una tarea raíz.
+    #[serde(default)]
+    pub clickup_parent: String,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
@@ -724,6 +727,7 @@ mod tests {
             list_id: "@default".into(),
             clickup_list: String::new(),
             clickup_group: String::new(),
+            clickup_parent: String::new(),
             status: String::new(),
             status_color: String::new(),
             priority: String::new(),
@@ -751,6 +755,7 @@ mod tests {
             list_id: "@default".into(),
             clickup_list: String::new(),
             clickup_group: String::new(),
+            clickup_parent: String::new(),
             status: String::new(),
             status_color: String::new(),
             priority: String::new(),

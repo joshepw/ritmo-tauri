@@ -286,6 +286,7 @@ pub fn parse_task(value: &serde_json::Value, list_id: &str) -> Option<TaskItem> 
             .to_string(),
         clickup_list: String::new(),
         clickup_group: String::new(),
+        clickup_parent: String::new(),
         status: String::new(),
         status_color: String::new(),
         priority: String::new(),

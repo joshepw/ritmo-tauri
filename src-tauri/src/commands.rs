@@ -113,6 +113,11 @@ pub struct OpenDto {
 }
 
 #[tauri::command]
+pub fn mcp_info() -> Result<crate::mcp::McpCard, String> {
+    crate::mcp::card().ok_or_else(|| "El puente todavía no está listo.".to_string())
+}
+
+#[tauri::command]
 pub async fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
     Ok(state.inner.snapshot().await)
 }
@@ -200,6 +205,33 @@ pub async fn set_clickup_status(
 ) -> Result<Snapshot, String> {
     state.inner.set_clickup_status(&task_id, &status).await.map_err(failure)?;
     Ok(state.inner.snapshot().await)
+}
+
+#[tauri::command]
+pub async fn clickup_preview(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<crate::infrastructure::clickup::TaskPreview, String> {
+    state.inner.clickup_preview(&task_id).await.map_err(failure)
+}
+
+#[tauri::command]
+pub fn show_task_window(app: tauri::AppHandle, task_id: String) -> Result<(), String> {
+    let task_id = task_id.trim();
+    if task_id.is_empty() {
+        return Err("No encontré esa tarea.".into());
+    }
+    crate::shell::show_task_window(&app, task_id)
+}
+
+#[tauri::command]
+pub fn hide_task_window(app: tauri::AppHandle) -> Result<(), String> {
+    crate::shell::hide_task_window(&app)
+}
+
+#[tauri::command]
+pub fn task_preview_id() -> String {
+    crate::shell::task_preview_id()
 }
 
 #[tauri::command]

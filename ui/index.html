@@ -256,7 +256,20 @@ body.app [data-tip-fill]{border-left-color:#0c0c0c!important}
               <div style="padding:10px 18px 2px;font-size:12px;font-weight:600;color:rgba(235,235,245,.5)">{{ cg.label }}</div>
               <sc-for list="{{ cg.tasks }}" as="tk">
                 <div style="position:relative;z-index:{{ tk.layer }}">
-                  <div style="display:flex;align-items:flex-start;gap:10px;padding:6px 18px">
+                  <div style="display:flex;align-items:flex-start;gap:8px;padding:6px 18px">
+                    <sc-for list="{{ tk.guides }}" as="guide">
+                      <div style="width:16px;flex:none;align-self:stretch;position:relative">
+                        <sc-if value="{{ guide.on }}">
+                          <div style="position:absolute;left:7px;top:-6px;bottom:-6px;width:1px;background:rgba(255,255,255,.22)"></div>
+                        </sc-if>
+                      </div>
+                    </sc-for>
+                    <sc-if value="{{ tk.child }}">
+                      <div style="width:16px;flex:none;align-self:stretch;position:relative">
+                        <div style="position:absolute;left:7px;top:-6px;bottom:{{ tk.guideEnd }};width:1px;background:rgba(255,255,255,.22)"></div>
+                        <div style="position:absolute;left:8px;top:9px;width:8px;height:1px;background:rgba(255,255,255,.22)"></div>
+                      </div>
+                    </sc-if>
                     <div style="position:relative;margin-top:1px;width:18px;height:18px;flex:none">
                       <div onClick="{{ tk.toggle }}" title="Cambiar estado" style="width:18px;height:18px;border-radius:50%;box-sizing:border-box;border:{{ tk.edge }};border-top-color:{{ tk.edgeTop }};background:{{ tk.fill }};display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:800;cursor:default;animation:{{ tk.motion }}">{{ tk.mark }}</div>
                       <sc-if value="{{ tk.hasStatus }}">
@@ -270,6 +283,7 @@ body.app [data-tip-fill]{border-left-color:#0c0c0c!important}
                       </sc-if>
                     </div>
                     <div onClick="{{ tk.focus }}" title="Enfocarme en esta tarea" style="width:22px;height:22px;flex:none;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;cursor:default;color:{{ tk.focusColor }}" style-hover="background:rgba(255,255,255,.1)">◎</div>
+                    <div onClick="{{ tk.preview }}" title="Ver tarea" style="width:22px;height:22px;flex:none;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:16px;line-height:1;cursor:default;color:rgba(235,235,245,.55)" style-hover="background:rgba(255,255,255,.1)">›</div>
                   </div>
                   <sc-if value="{{ tk.menuOpen }}">
                     <div style="position:absolute;left:18px;right:18px;bottom:0;z-index:2;background:#151515;border:.5px solid rgba(255,255,255,.08);border-radius:10px;box-shadow:0 12px 32px rgba(0,0,0,.45);padding:4px;display:flex;flex-direction:column;max-height:220px;overflow-y:auto">

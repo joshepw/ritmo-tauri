@@ -76,6 +76,23 @@ La clave pública vive en `tauri.conf.json`. La privada está en `~/.tauri/ritmo
 
 Para publicar: sube la versión en `tauri.conf.json`, `Cargo.toml` y `package.json`, y crea el tag `vX.Y.Z`. El workflow `.github/workflows/release.yml` construye macOS arm64 e Intel y sube la release con `latest.json`.
 
+## Puente MCP
+
+Con Ritmo abierto, otros agentes se conectan a `http://127.0.0.1:47321/mcp`. Preferencias → General → Agentes muestra el token y un prompt listos para copiar. La misma ficha queda en `mcp.json`, dentro de la carpeta de configuración de la app. El servidor solo escucha en localhost y exige `Authorization: Bearer <token>`.
+
+Desde ahí se lee la agenda, las tareas, las notas y el pomodoro, y se llega a ClickUp, a los enlaces de reunión y a Gemini. Las claves no salen de Ritmo. Un ejemplo para Cursor:
+
+```json
+{
+  "mcpServers": {
+    "ritmo": {
+      "url": "http://127.0.0.1:47321/mcp",
+      "headers": { "Authorization": "Bearer el-token-de-mcp.json" }
+    }
+  }
+}
+```
+
 ## Qué no entra
 
 El sonido del Pomodoro, la respiración y el shell de la bandeja se quedan en la vista y en `shell.rs`. No hay backend. No hay Vite.

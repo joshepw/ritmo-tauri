@@ -39,6 +39,35 @@
     }
   }
 
+  function applyMcp(component, info) {
+    if (!info || !info.token) return;
+    component.setState({ mcpUrl: info.url || '', mcpToken: info.token, mcpPrompt: info.prompt || '' });
+  }
+
+  async function copyText(component, text, done) {
+    const value = String(text || '');
+    if (!value) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      }
+    } catch (error) {}
+    if (!copied) {
+      const area = document.createElement('textarea');
+      area.value = value;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.left = '-9999px';
+      document.body.appendChild(area);
+      area.select();
+      copied = document.execCommand('copy');
+      area.remove();
+    }
+    toast(component, copied ? (done || 'Copiado') : 'No se pudo copiar', copied ? '#32d74b' : '#ff6961', copied ? '✓' : '!');
+  }
+
   function toast(component, text, color, abbr) {
     component.setState({ toast: { text: messageOf(text), color: color || '#0a84ff', abbr: abbr || '·' } });
     clearTimeout(component.tt);
@@ -177,12 +206,19 @@
         component.setState({ booting: false });
       }
       await api().event.listen('ritmo-update', (event) => applyUpdate(component, event.payload, true));
+      if (settingsSurface()) {
+        invoke('mcp_info').then((info) => applyMcp(component, info)).catch(() => {});
+        await api().event.listen('ritmo-mcp', (event) => applyMcp(component, event.payload));
+      }
       try {
         const pending = await invoke('pending_update');
         if (pending) applyUpdate(component, pending, true);
       } catch (error) {
         /* La búsqueda diaria vuelve a intentarlo. */
       }
+    },
+    copy(component, text, done) {
+      return copyText(component, text, done);
     },
     async checkUpdate(component, silent) {
       if (component.state.updateChecking || component.state.updateInstalling) return;
@@ -271,6 +307,13 @@
         if (component.state.statusMenu && component.state.statusMenu.taskId === taskId) {
           component.setState({ statusMenu: null });
         }
+        toast(component, error);
+      }
+    },
+    async previewClickup(component, taskId) {
+      try {
+        await invoke('show_task_window', { taskId });
+      } catch (error) {
         toast(component, error);
       }
     },
@@ -533,6 +576,7 @@
         booting: false, signingIn: false,
         draft: '', factorialDraft: '', clickupDraft: '', geminiDraft: '', taskAdding: false, taskHistory: false, freshTaskId: null, taskPulse: null, statusMenu: null, geminiKeySet: false, factorialKeySet: false, clickupKeySet: false, geminiKeyMask: '', factorialKeyMask: '', clickupKeyMask: '', clickupLoading: false, oauthConfigured: false,
         shortcutRecording: false,
+        mcpUrl: '', mcpToken: '', mcpPrompt: '',
         appVersion: '0.1.0', updateAvailable: false, updateVersion: '', updateNotes: '',
         updateChecking: false, updateInstalling: false,
       };
@@ -823,6 +867,11 @@
         const groups = {
           general: [
             { title: 'Acerca de', rows: [{ label: 'Ritmo ' + (state.appVersion || '0.1.0'), sub: 'Tu día, tus reuniones y tu enfoque en la barra de menú' }] },
+            { title: 'Agentes', note: 'Otros agentes se conectan aquí mientras Ritmo está abierto. El token y el prompt ya se pueden pegar.', rows: state.mcpToken ? [
+              { isCopy: true, stack: true, label: 'Dirección', value: state.mcpUrl, copy: () => Ritmo.copy(this, state.mcpUrl, 'Dirección copiada') },
+              { isCopy: true, stack: true, label: 'Token', sub: 'Listo para pegar', value: state.mcpToken, copy: () => Ritmo.copy(this, state.mcpToken, 'Token copiado') },
+              { isPrompt: true, stack: true, label: 'Prompt para la IA', sub: 'Pégalo en el chat para que se conecte al MCP', value: state.mcpPrompt, copy: () => Ritmo.copy(this, state.mcpPrompt, 'Prompt copiado') },
+            ] : [{ label: 'Puente MCP', sub: 'Se prepara al abrir Ritmo' }] },
             { title: 'Inicio', rows: [toggle('login', 'Abrir al iniciar sesión'), toggle('dockIcon', 'Mostrar icono en el Dock', 'Si lo ocultas, Ritmo sigue en la barra de menú'), { isKey: true, label: 'Atajo para abrir el panel', sub: state.shortcutRecording ? 'Pulsa la combinación. Esc cancela.' : (prefs.shortcut ? 'Pulsa el atajo para cambiarlo' : 'Sin atajo. El panel se abre desde el icono.'), value: state.shortcutRecording ? '…' : (prefs.shortcut || 'Sin atajo'), canClear: !!prefs.shortcut && !state.shortcutRecording, action: () => this.captureShortcut(), clear: () => Ritmo.patch(this, { shortcut: '' }) }] },
             { title: 'Barra de menú', rows: [toggle('barTimer', 'Mostrar tiempo del pomodoro'), toggle('barMeeting', 'Mostrar cuenta regresiva de la próxima reunión'), choice('barMeetMin', 'Mostrar reuniones desde', ['15 min', '1 h', '12 h', '24 h', 'Hoy', 'Siempre'], 'Hoy muestra solo las que faltan hoy')] },
             { title: 'App', rows: [
@@ -925,7 +974,7 @@
           ...group,
           note: group.note || '',
           rows: group.rows.map((row, index) => ({
-            dot: '', sub: '', opacity: 1, isToggle: false, isStepper: false, isChoice: false, isSelect: false, isKey: false, isButton: false, isSecret: false, stored: false, showInput: false, mask: '', canClear: false, action: () => {}, clear: () => {},
+            dot: '', sub: '', opacity: 1, isToggle: false, isStepper: false, isChoice: false, isSelect: false, isKey: false, isButton: false, isSecret: false, isCopy: false, isPrompt: false, stored: false, showInput: false, mask: '', canClear: false, action: () => {}, clear: () => {}, copy: () => {},
             border: index ? '.5px solid rgba(255,255,255,.08)' : 'none',
             direction: row.stack ? 'column' : 'row',
             align: row.stack ? 'stretch' : 'center',
@@ -1186,9 +1235,13 @@
             tasks: (group.tasks || []).map((task) => {
               const menu = state.statusMenu && state.statusMenu.taskId === task.id ? state.statusMenu : null;
               const meta = [task.status, task.due].filter(Boolean).join(' · ');
+              const depth = task.depth || 0;
               return {
                 ...task,
                 ...taskMark(task, '#ff5a36'),
+                guides: task.guides || [],
+                child: depth > 0,
+                guideEnd: task.treeLast ? '9px' : '-6px',
                 statusColor: task.statusColor || '',
                 hasStatus: !!(task.statusColor && String(task.statusColor).trim()),
                 hasMeta: !!meta,
@@ -1206,6 +1259,7 @@
                 })) : [],
                 toggle: () => Ritmo.openClickupStatuses(this, task.id),
                 focus: () => Ritmo.pomodoro(this, 'start', task.id),
+                preview: () => Ritmo.previewClickup(this, task.id),
               };
             }),
           })),

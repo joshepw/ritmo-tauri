@@ -2,6 +2,7 @@ mod application;
 mod commands;
 mod domain;
 mod infrastructure;
+mod mcp;
 mod shell;
 
 #[cfg(target_os = "macos")]
@@ -29,6 +30,7 @@ pub fn run() {
                 shell::open_welcome(app.handle())?;
             }
             state.spawn();
+            mcp::serve(app.handle().clone(), state.clone());
             let updater = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -56,6 +58,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
+            commands::mcp_info,
             commands::sign_in,
             commands::sign_out,
             commands::set_preferences,
@@ -64,6 +67,10 @@ pub fn run() {
             commands::toggle_task,
             commands::clickup_statuses,
             commands::set_clickup_status,
+            commands::clickup_preview,
+            commands::show_task_window,
+            commands::hide_task_window,
+            commands::task_preview_id,
             commands::add_note,
             commands::pomodoro_action,
             commands::open_meeting,
@@ -117,7 +124,7 @@ pub fn run() {
                 }
                 return;
             }
-            if label != "panel" && label != "chat" && label != "gemini" && label != "settings" {
+            if label != "panel" && label != "chat" && label != "gemini" && label != "settings" && label != "task" {
                 return;
             }
             match event {

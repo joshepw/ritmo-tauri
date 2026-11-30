@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Tarea</title>
+<style>
+html,body{margin:0;height:100%;background:transparent;color:#f5f5f7;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;-webkit-font-smoothing:antialiased}
+#app{position:absolute;inset:1px;display:flex;flex-direction:column;box-sizing:border-box;background:#0c0c0c;border-radius:18px;border:.5px solid rgba(255,255,255,.08);overflow:hidden}
+header{display:flex;align-items:center;gap:8px;padding:14px 16px 8px;flex:none}
+header [data-tauri-drag-region]{cursor:grab}
+header span{font-size:15px;font-weight:600;flex:1}
+button{border:0;background:transparent;color:rgba(235,235,245,.7);cursor:default;font-family:inherit}
+#close{width:24px;height:24px;border-radius:50%;font-size:13px}
+#close:hover{background:rgba(255,255,255,.1)}
+#scroll{flex:1;overflow-y:auto;padding:0 16px 16px}
+h1{margin:0 0 10px;font-size:18px;font-weight:650;line-height:1.3}
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:11px;background:#151515;font-size:12px;margin-bottom:12px}
+.dot{width:8px;height:8px;border-radius:50%;flex:none}
+.facts{display:flex;flex-direction:column;gap:6px;margin-bottom:14px}
+.fact{display:flex;gap:10px;font-size:12.5px;line-height:1.35}
+.fact b{width:88px;flex:none;font-weight:600;color:rgba(235,235,245,.5)}
+.fact span{min-width:0}
+#body{font-size:13.5px;line-height:1.5;white-space:pre-wrap;color:rgba(245,245,247,.92)}
+#body.empty{color:rgba(235,235,245,.45)}
+.gallery{display:flex;flex-direction:column;gap:10px;margin-top:14px}
+.gallery img,.sub img{width:100%;border-radius:12px;display:block;background:#151515}
+.sub img{margin-top:10px}
+.pending{display:flex;align-items:center;gap:8px;min-height:88px;padding:12px;border-radius:12px;background:#151515;font-size:12.5px;color:rgba(235,235,245,.55)}
+.pending.failed{justify-content:space-between}
+.retry{height:26px;padding:0 10px;border-radius:13px;background:rgba(255,255,255,.1);color:#f5f5f7;font-size:12px;font-weight:600;flex:none}
+.retry:hover{background:rgba(255,255,255,.16)}
+.sub .pending{margin-top:10px}
+#subtasks{display:flex;flex-direction:column;gap:10px}
+#subtasks:empty{display:none}
+.section{margin:18px 0 8px;font-size:12px;font-weight:600;color:rgba(235,235,245,.5)}
+.sub{padding:12px;border-radius:14px;background:#151515}
+.sub.nested{margin-left:12px}
+.sub h2{margin:0 0 8px;font-size:14px;font-weight:650;line-height:1.3}
+.sub .chip{margin-bottom:8px}
+.sub .body{font-size:13px;line-height:1.45;white-space:pre-wrap}
+.sub .open{margin-top:8px;padding:0;color:#ff5a36;font-size:12px;font-weight:600}
+.row{display:flex;align-items:center;gap:8px;padding:8px 0 14px;font-size:13px;color:rgba(235,235,245,.6)}
+.spin{width:14px;height:14px;border-radius:50%;border:1.6px solid rgba(255,255,255,.2);border-top-color:#ff5a36;animation:spin .7s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+footer{padding:10px 16px 14px;flex:none}
+#open{height:32px;padding:0 14px;border-radius:16px;background:#ff5a36;color:#fff;font-size:13px;font-weight:600}
+#open:hover{background:#ff7456}
+#open[hidden]{display:none}
+</style>
+</head>
+<body>
+<div id="app">
+  <header data-tauri-drag-region="deep">
+    <span data-tauri-drag-region="deep">ClickUp</span>
+    <button id="close" title="Cerrar" type="button">✕</button>
+  </header>
+  <div id="scroll">
+    <div id="status" class="row"><div class="spin"></div><span>Cargando la tarea…</span></div>
+    <h1 id="title" hidden></h1>
+    <div id="chip" class="chip" hidden><div class="dot" id="dot"></div><span id="statusName"></span></div>
+    <div id="facts" class="facts"></div>
+    <div id="body"></div>
+    <div id="gallery" class="gallery"></div>
+    <div id="subtasks"></div>
+  </div>
+  <footer>
+    <button id="open" type="button" hidden>Ver en ClickUp</button>
+  </footer>
+</div>
+<script>
+const tauri = window.__TAURI__;
+const invoke = (command, args) => tauri.core.invoke(command, args || {});
+let ticket = 0;
+let taskUrl = '';
+
+function text(value) {
+  return value == null ? '' : String(value);
+}
+
+function mountImage(parent, image) {
+  const url = text(image.url);
+  if (!/^https?:\/\//i.test(url)) return;
+  const mine = ticket;
+  let attempt = 0;
+  const holder = document.createElement('div');
+  holder.className = 'pending';
+  parent.appendChild(holder);
+
+  const showLoading = () => {
+    holder.className = 'pending';
+    clearNode(holder);
+    const spin = document.createElement('div');
+    spin.className = 'spin';
+    const label = document.createElement('span');
+    label.textContent = 'Cargando imagen…';
+    holder.append(spin, label);
+  };
+
+  const showFailure = () => {
+    holder.className = 'pending failed';
+    clearNode(holder);
+    const label = document.createElement('span');
+    label.textContent = 'No se pudo cargar la imagen';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'retry';
+    retry.textContent = 'Reintentar';
+    retry.addEventListener('click', start);
+    holder.append(label, retry);
+  };
+
+  const reveal = (current) => {
+    if (current !== attempt || mine !== ticket || !holder.isConnected) return;
+    const picture = document.createElement('img');
+    picture.src = url;
+    picture.alt = text(image.name) || 'Imagen';
+    holder.replaceWith(picture);
+  };
+
+  function start() {
+    if (mine !== ticket || !holder.isConnected) return;
+    const current = ++attempt;
+    showLoading();
+    const loader = new Image();
+    loader.onload = () => {
+      if (current !== attempt) return;
+      const done = () => reveal(current);
+      if (typeof loader.decode === 'function') loader.decode().then(done).catch(done);
+      else done();
+    };
+    loader.onerror = () => {
+      if (current !== attempt || mine !== ticket || !holder.isConnected) return;
+      showFailure();
+    };
+    loader.src = url;
+  }
+
+  start();
+}
+
+function clearNode(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+function showError(error) {
+  const message = typeof error === 'string' ? error : (error && error.message) || 'No se pudo abrir la tarea.';
+  document.getElementById('status').hidden = true;
+  document.getElementById('title').hidden = true;
+  document.getElementById('chip').hidden = true;
+  document.getElementById('open').hidden = true;
+  clearNode(document.getElementById('facts'));
+  clearNode(document.getElementById('gallery'));
+  clearNode(document.getElementById('subtasks'));
+  const body = document.getElementById('body');
+  body.className = 'empty';
+  body.textContent = message;
+}
+
+function render(preview) {
+  document.getElementById('status').hidden = true;
+  const title = document.getElementById('title');
+  title.hidden = false;
+  title.textContent = text(preview.title) || 'Tarea';
+  const chip = document.getElementById('chip');
+  const status = text(preview.status).trim();
+  chip.hidden = !status;
+  document.getElementById('statusName').textContent = status;
+  document.getElementById('dot').style.background = text(preview.statusColor).trim() || '#ff5a36';
+  const facts = document.getElementById('facts');
+  clearNode(facts);
+  (preview.facts || []).forEach((fact) => {
+    const row = document.createElement('div');
+    row.className = 'fact';
+    const label = document.createElement('b');
+    label.textContent = text(fact.label);
+    const value = document.createElement('span');
+    value.textContent = text(fact.value);
+    row.append(label, value);
+    facts.appendChild(row);
+  });
+  const body = document.getElementById('body');
+  const description = text(preview.description).trim();
+  body.className = description ? '' : 'empty';
+  body.textContent = description || 'Sin descripción';
+  const gallery = document.getElementById('gallery');
+  clearNode(gallery);
+  (preview.images || []).forEach((image) => mountImage(gallery, image));
+  taskUrl = text(preview.url).trim();
+  document.getElementById('open').hidden = !taskUrl;
+  const subtasks = document.getElementById('subtasks');
+  clearNode(subtasks);
+  if ((preview.subtasks || []).length) {
+    const heading = document.createElement('div');
+    heading.className = 'section';
+    heading.textContent = 'Subtareas';
+    subtasks.appendChild(heading);
+    preview.subtasks.forEach((item) => subtasks.appendChild(renderSubtask(item, false)));
+  }
+}
+
+function renderSubtask(preview, nested) {
+  const card = document.createElement('div');
+  card.className = nested ? 'sub nested' : 'sub';
+  const title = document.createElement('h2');
+  title.textContent = text(preview.title) || 'Subtarea';
+  card.appendChild(title);
+  const status = text(preview.status).trim();
+  if (status) {
+    const chip = document.createElement('div');
+    chip.className = 'chip';
+    const dot = document.createElement('div');
+    dot.className = 'dot';
+    dot.style.background = text(preview.statusColor).trim() || '#ff5a36';
+    const name = document.createElement('span');
+    name.textContent = status;
+    chip.append(dot, name);
+    card.appendChild(chip);
+  }
+  if ((preview.facts || []).length) {
+    const facts = document.createElement('div');
+    facts.className = 'facts';
+    preview.facts.forEach((fact) => {
+      const row = document.createElement('div');
+      row.className = 'fact';
+      const label = document.createElement('b');
+      label.textContent = text(fact.label);
+      const value = document.createElement('span');
+      value.textContent = text(fact.value);
+      row.append(label, value);
+      facts.appendChild(row);
+    });
+    card.appendChild(facts);
+  }
+  const description = text(preview.description).trim();
+  if (description) {
+    const body = document.createElement('div');
+    body.className = 'body';
+    body.textContent = description;
+    card.appendChild(body);
+  }
+  (preview.images || []).forEach((image) => mountImage(card, image));
+  const url = text(preview.url).trim();
+  if (url) {
+    const open = document.createElement('button');
+    open.className = 'open';
+    open.type = 'button';
+    open.textContent = 'Ver en ClickUp';
+    open.addEventListener('click', () => invoke('open_meeting', { url }));
+    card.appendChild(open);
+  }
+  (preview.subtasks || []).forEach((item) => card.appendChild(renderSubtask(item, true)));
+  return card;
+}
+
+async function load(id) {
+  if (!id) return;
+  const mine = ++ticket;
+  document.getElementById('status').hidden = false;
+  document.getElementById('title').hidden = true;
+  document.getElementById('chip').hidden = true;
+  document.getElementById('open').hidden = true;
+  document.getElementById('body').textContent = '';
+  clearNode(document.getElementById('facts'));
+  clearNode(document.getElementById('gallery'));
+  clearNode(document.getElementById('subtasks'));
+  try {
+    const preview = await invoke('clickup_preview', { taskId: id });
+    if (mine !== ticket) return;
+    render(preview);
+  } catch (error) {
+    if (mine !== ticket) return;
+    showError(error);
+  }
+}
+
+document.getElementById('close').addEventListener('click', () => invoke('hide_task_window'));
+document.getElementById('open').addEventListener('click', () => {
+  if (taskUrl) invoke('open_meeting', { url: taskUrl });
+});
+
+tauri.event.listen('ritmo-task', (event) => load(event.payload));
+invoke('task_preview_id').then(load).catch(showError);
+</script>
+</body>
+</html>

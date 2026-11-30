@@ -649,6 +649,11 @@ impl Inner {
         Ok(open_message(&link, opener))
     }
 
+    pub async fn briefing(&self) -> (String, bool) {
+        let job = self.briefing.lock().await;
+        (job.text.clone(), job.running)
+    }
+
     /// Starts the day analysis away from the window that asked for it.
     /// A running query is left alone, and its text stays until the new one arrives.
     pub async fn request_summary(self: &Arc<Self>, force: bool) -> (String, bool) {
@@ -1004,6 +1009,19 @@ impl Inner {
         self.clickup_tasks.lock().await.retain(|task| task.id != task_id);
         self.persist().await?;
         Ok(())
+    }
+
+    pub async fn clickup_preview(&self, task_id: &str) -> Result<clickup::TaskPreview, AppError> {
+        if !self.prefs.lock().await.service_clickup {
+            return Err(AppError::message("Activa ClickUp en Cuenta."));
+        }
+        if !clickup::is_clickup_task(task_id) {
+            return Err(AppError::message("No encontré esa tarea."));
+        }
+        let Some(token) = self.secrets.get(secrets::CLICKUP_KEY)?.filter(|key| !key.trim().is_empty()) else {
+            return Err(AppError::message("Falta la clave de ClickUp."));
+        };
+        clickup::task_preview(&self.http, token.trim(), task_id).await
     }
 
     pub async fn clickup_statuses(&self, task_id: &str) -> Result<(String, Vec<clickup::ListStatus>), AppError> {

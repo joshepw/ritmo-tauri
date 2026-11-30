@@ -134,6 +134,15 @@ pub struct TaskDto {
     pub done_today: bool,
     pub status: String,
     pub status_color: String,
+    pub depth: u8,
+    pub tree_last: bool,
+    pub guides: Vec<TreeGuide>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeGuide {
+    pub on: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -376,6 +385,8 @@ pub fn present(input: PresentInput<'_>) -> Snapshot {
 }
 
 fn clickup_groups(tasks: &[TaskItem], today: chrono::NaiveDate) -> Vec<ClickUpGroupDto> {
+    use std::collections::{HashMap, HashSet};
+
     let mut ordered = tasks.to_vec();
     ordered.sort_by(|left, right| {
         right
@@ -383,24 +394,100 @@ fn clickup_groups(tasks: &[TaskItem], today: chrono::NaiveDate) -> Vec<ClickUpGr
             .cmp(&left.updated_at)
             .then_with(|| left.title.cmp(&right.title))
     });
-    let mut groups = Vec::<ClickUpGroupDto>::new();
-    for task in ordered {
-        let label = if task.list_id.trim().is_empty() {
-            "Sin proyecto".into()
-        } else {
-            task.list_id.clone()
-        };
-        let row = task_dto(&task, today, false);
-        if let Some(group) = groups.iter_mut().find(|group| group.label == label) {
-            group.tasks.push(row);
-        } else {
-            groups.push(ClickUpGroupDto {
-                label,
-                tasks: vec![row],
-            });
+    let by_id: HashMap<&str, usize> = ordered.iter().enumerate().map(|(index, task)| (task.id.as_str(), index)).collect();
+    let parent_of = |index: usize| -> Option<usize> {
+        let parent = ordered[index].clickup_parent.as_str();
+        if parent.is_empty() {
+            return None;
+        }
+        by_id.get(parent).copied().filter(|parent| *parent != index)
+    };
+    let root_of = |index: usize| -> usize {
+        let mut current = index;
+        let mut seen = HashSet::new();
+        for _ in 0..12 {
+            if !seen.insert(current) {
+                break;
+            }
+            let Some(parent) = parent_of(current) else { break };
+            current = parent;
+        }
+        current
+    };
+    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    for index in 0..ordered.len() {
+        if let Some(parent) = parent_of(index) {
+            children.entry(parent).or_default().push(index);
         }
     }
-    groups
+    for kids in children.values_mut() {
+        kids.sort_by(|left, right| {
+            ordered[*right]
+                .updated_at
+                .cmp(&ordered[*left].updated_at)
+                .then_with(|| ordered[*left].title.cmp(&ordered[*right].title))
+        });
+    }
+    let place = |index: usize| -> String {
+        let name = ordered[index].list_id.trim();
+        if name.is_empty() { "Sin proyecto".into() } else { name.to_string() }
+    };
+    let mut labels = Vec::<String>::new();
+    let mut roots: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut seen_roots = HashSet::new();
+    for index in 0..ordered.len() {
+        let root = root_of(index);
+        let label = place(root);
+        if !roots.contains_key(&label) {
+            labels.push(label.clone());
+        }
+        if seen_roots.insert(root) {
+            roots.entry(label).or_default().push(root);
+        }
+    }
+    let mut walked = HashSet::new();
+    let mut append = |indexes: &[usize], depth: u8, out: &mut Vec<TaskDto>| {
+        fn walk(
+            indexes: &[usize],
+            depth: u8,
+            ancestors: &[bool],
+            ordered: &[TaskItem],
+            children: &HashMap<usize, Vec<usize>>,
+            today: chrono::NaiveDate,
+            walked: &mut HashSet<usize>,
+            out: &mut Vec<TaskDto>,
+        ) {
+            for (offset, index) in indexes.iter().enumerate() {
+                if !walked.insert(*index) {
+                    continue;
+                }
+                let kids = children.get(index).cloned().unwrap_or_default();
+                let last = offset + 1 == indexes.len();
+                let mut row = task_dto(&ordered[*index], today, false);
+                row.depth = depth;
+                row.tree_last = depth > 0 && last && kids.is_empty();
+                row.guides = ancestors.iter().copied().map(|on| TreeGuide { on }).collect();
+                out.push(row);
+                let mut next = ancestors.to_vec();
+                if depth > 0 {
+                    next.push(!last);
+                }
+                let nested = depth.saturating_add(1);
+                walk(&kids, nested, &next, ordered, children, today, walked, out);
+            }
+        }
+        walk(indexes, depth, &[], &ordered, &children, today, &mut walked, out);
+    };
+    labels
+        .into_iter()
+        .map(|label| {
+            let mut tasks = Vec::new();
+            if let Some(indexes) = roots.get(&label) {
+                append(indexes, 0, &mut tasks);
+            }
+            ClickUpGroupDto { label, tasks }
+        })
+        .collect()
 }
 
 fn task_dto(task: &TaskItem, today: chrono::NaiveDate, show_list: bool) -> TaskDto {
@@ -423,6 +510,9 @@ fn task_dto(task: &TaskItem, today: chrono::NaiveDate, show_list: bool) -> TaskD
         done_today: task_done_today(today, task),
         status: task.status.clone(),
         status_color: task.status_color.clone(),
+        depth: 0,
+        tree_last: false,
+        guides: Vec::new(),
     }
 }
 
@@ -702,6 +792,7 @@ mod tests {
             list_id: place.into(),
             clickup_list: String::new(),
             clickup_group: String::new(),
+            clickup_parent: String::new(),
             status: String::new(),
             status_color: String::new(),
             priority: String::new(),
@@ -722,5 +813,51 @@ mod tests {
         assert_eq!(groups[0].tasks[1].title, "Vieja");
         assert_eq!(groups[1].label, "Cliente");
         assert_eq!(groups[1].tasks[0].title, "Media");
+    }
+
+    #[test]
+    fn clickup_subtasks_sit_under_their_parent() {
+        use crate::domain::TaskItem;
+        let at = |secs| DateTime::UNIX_EPOCH.with_timezone(&Local) + Duration::seconds(secs);
+        let task = |id: &str, title: &str, place: &str, secs, parent: &str| TaskItem {
+            id: id.into(),
+            title: title.into(),
+            due: None,
+            done: false,
+            list_id: place.into(),
+            clickup_list: String::new(),
+            clickup_group: String::new(),
+            clickup_parent: parent.into(),
+            status: String::new(),
+            status_color: String::new(),
+            priority: String::new(),
+            updated_at: at(secs),
+            completed_at: None,
+        };
+        let today = Local::now().date_naive();
+        let groups = clickup_groups(
+            &[
+                task("clickup:p", "Padre", "Sitio", 10, ""),
+                task("clickup:a", "Mayor", "Sitio", 40, "clickup:p"),
+                task("clickup:b", "Menor", "Sitio", 30, "clickup:p"),
+                task("clickup:g", "Nieto", "Sitio", 35, "clickup:b"),
+                task("clickup:j", "Joven", "Sitio", 25, "clickup:p"),
+                task("clickup:o", "Otra", "Sitio", 20, ""),
+                task("clickup:s", "Suelta", "Cliente", 5, "clickup:ausente"),
+            ],
+            today,
+        );
+        let sitio: Vec<_> = groups[0].tasks.iter().map(|task| task.title.as_str()).collect();
+        assert_eq!(sitio, ["Padre", "Mayor", "Menor", "Nieto", "Joven", "Otra"]);
+        assert_eq!(groups[0].tasks[0].depth, 0);
+        assert_eq!(groups[0].tasks[1].depth, 1);
+        assert!(!groups[0].tasks[1].tree_last);
+        assert_eq!(groups[0].tasks[3].depth, 2);
+        assert!(groups[0].tasks[3].tree_last);
+        assert!(groups[0].tasks[3].guides[0].on);
+        assert!(groups[0].tasks[4].tree_last);
+        assert_eq!(groups[1].label, "Cliente");
+        assert_eq!(groups[1].tasks[0].title, "Suelta");
+        assert_eq!(groups[1].tasks[0].depth, 0);
     }
 }

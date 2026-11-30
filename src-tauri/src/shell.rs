@@ -21,6 +21,8 @@ static CHAT_OPEN: AtomicBool = AtomicBool::new(false);
 static GEMINI_OPEN: AtomicBool = AtomicBool::new(false);
 static GEMINI_BUBBLE: AtomicBool = AtomicBool::new(false);
 static SETTINGS_OPEN: AtomicBool = AtomicBool::new(false);
+static TASK_OPEN: AtomicBool = AtomicBool::new(false);
+static TASK_ID: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static BUBBLE_X: AtomicU64 = AtomicU64::new(0);
 static BUBBLE_Y: AtomicU64 = AtomicU64::new(0);
 const AVATAR_SIZE: f64 = 72.0;
@@ -554,7 +556,7 @@ fn pin_panel_again(app: &AppHandle) {
                     pin_over_fullscreen(&win);
                 }
             }
-            for label in ["chat", "gemini", "settings"] {
+            for label in ["chat", "gemini", "settings", "task"] {
                 if label == "gemini" && GEMINI_BUBBLE.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -582,6 +584,7 @@ pub fn hide_panel(app: &AppHandle) {
         hide_owned(app, "gemini");
     }
     hide_owned(app, "settings");
+    hide_owned(app, "task");
     let Some(win) = app.get_webview_window("panel") else {
         return;
     };
@@ -607,7 +610,7 @@ pub fn schedule_hide(app: &AppHandle) {
 }
 
 fn surface_focused(app: &AppHandle) -> bool {
-    ["panel", "chat", "gemini", "settings"].iter().any(|label| {
+    ["panel", "chat", "gemini", "settings", "task"].iter().any(|label| {
         app.get_webview_window(label)
             .and_then(|win| win.is_focused().ok())
             .unwrap_or(false)
@@ -729,6 +732,40 @@ pub fn hide_settings_window(app: &AppHandle) -> Result<(), String> {
     hide_owned(app, "settings");
     let _ = tell(app, "settings-closed");
     Ok(())
+}
+
+pub fn show_task_window(app: &AppHandle, task_id: &str) -> Result<(), String> {
+    if let Ok(mut current) = TASK_ID.lock() {
+        *current = task_id.to_string();
+    }
+    TASK_OPEN.store(true, Ordering::Relaxed);
+    open_owned(
+        app,
+        "task",
+        "Tarea",
+        tauri::WebviewUrl::App("task.html".into()),
+        420.0,
+        680.0,
+        320.0,
+        420.0,
+        None,
+    )?;
+    if let Some(win) = app.get_webview_window("task") {
+        let _ = win.set_decorations(false);
+        style_card(&win);
+    }
+    emit_label(app, "task", "ritmo-task", task_id);
+    Ok(())
+}
+
+pub fn hide_task_window(app: &AppHandle) -> Result<(), String> {
+    TASK_OPEN.store(false, Ordering::Relaxed);
+    hide_owned(app, "task");
+    Ok(())
+}
+
+pub fn task_preview_id() -> String {
+    TASK_ID.lock().map(|id| id.clone()).unwrap_or_default()
 }
 
 pub fn hide_gemini_window(app: &AppHandle) -> Result<(), String> {
@@ -914,6 +951,9 @@ pub fn close_owned(app: &AppHandle, label: &str) {
             hide_owned(app, "settings");
             let _ = tell(app, "settings-closed");
         }
+        "task" => {
+            let _ = hide_task_window(app);
+        }
         _ => {}
     }
 }
@@ -944,9 +984,9 @@ fn open_owned(
         .position(x, y)
         .resizable(true)
         .maximizable(true)
-        .decorations(label != "gemini" && label != "settings")
-        .transparent(label == "gemini" || label == "settings")
-        .shadow(label != "gemini" && label != "settings")
+        .decorations(!card_window(label))
+        .transparent(card_window(label))
+        .shadow(!card_window(label))
         .skip_taskbar(true)
         .focused(true)
         .visible(true)
@@ -954,7 +994,7 @@ fn open_owned(
             if payload.event() == tauri::webview::PageLoadEvent::Finished {
                 let window = window.clone();
                 let _ = window.clone().run_on_main_thread(move || {
-                    if window.label() == "gemini" || window.label() == "settings" {
+                    if card_window(window.label()) {
                         style_card(&window);
                     } else {
                         style_companion(&window);
@@ -969,6 +1009,10 @@ fn open_owned(
     let _ = win.set_visible_on_all_workspaces(true);
     style_companion(&win);
     Ok(())
+}
+
+fn card_window(label: &str) -> bool {
+    matches!(label, "gemini" | "settings" | "task")
 }
 
 fn hide_owned(app: &AppHandle, label: &str) {
@@ -986,6 +1030,9 @@ fn restore_owned(app: &AppHandle) {
     }
     if SETTINGS_OPEN.load(Ordering::Relaxed) {
         place_owned(app, "settings");
+    }
+    if TASK_OPEN.load(Ordering::Relaxed) {
+        place_owned(app, "task");
     }
 }
 
@@ -1019,6 +1066,7 @@ fn companion_origin(app: &AppHandle, label: &str, width: f64, height: f64) -> (f
     let mut x = panel_x - 12.0 - width;
     let mut y = panel_y;
     let beside: &[&str] = match label {
+        "task" => &["settings", "gemini", "chat"],
         "settings" => &["gemini", "chat"],
         "gemini" => &["chat"],
         _ => &[],
