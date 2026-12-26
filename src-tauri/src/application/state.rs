@@ -142,6 +142,9 @@ pub struct Inner {
     site_connected: AtomicBool,
     desarrollo_loading: AtomicBool,
     site_statuses: Mutex<HashMap<String, site::StatusCache>>,
+    site_user_id: Mutex<Option<String>>,
+    site_reverb: Mutex<Option<site::ReverbConfig>>,
+    reverb_generation: std::sync::atomic::AtomicU64,
     known_update: Mutex<Option<KnownUpdate>>,
     app: AppHandle,
     mail_cache: Mutex<Vec<crate::domain::MailHint>>,
@@ -213,6 +216,9 @@ impl AppState {
             site_connected: AtomicBool::new(false),
             desarrollo_loading: AtomicBool::new(false),
             site_statuses: Mutex::new(disk.site_statuses.clone()),
+            site_user_id: Mutex::new(disk.site_user_id.clone()),
+            site_reverb: Mutex::new(disk.site_reverb.clone()),
+            reverb_generation: std::sync::atomic::AtomicU64::new(1),
             known_update: Mutex::new(None),
             app: app.clone(),
             mail_cache: Mutex::new(Vec::new()),
@@ -265,6 +271,10 @@ impl AppState {
         tauri::async_runtime::spawn(async move {
             let _ = inner.refresh_remote().await;
             inner.emit_snapshot().await;
+            let notices = Arc::clone(&inner);
+            tauri::async_runtime::spawn(async move {
+                notices.watch_site_notices().await;
+            });
             let mut step = 0u32;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -413,6 +423,9 @@ impl Inner {
         self.directory_events.lock().await.clear();
         self.desarrollo_tasks.lock().await.clear();
         self.site_statuses.lock().await.clear();
+        *self.site_user_id.lock().await = None;
+        *self.site_reverb.lock().await = None;
+        self.reverb_generation.fetch_add(1, Ordering::Relaxed);
         self.site_connected.store(false, Ordering::Relaxed);
         self.persist().await?;
         self.emit_snapshot().await;
@@ -751,7 +764,8 @@ impl Inner {
         }
         if let Ok(token) = self.device_token().await {
             let base = self.site_base().await;
-            if site::me(&self.http, &base, &token).await.is_ok() {
+            if let Ok(body) = site::me(&self.http, &base, &token).await {
+                self.remember_site_identity(site::identity_from(&body)).await;
                 self.site_connected.store(true, Ordering::Relaxed);
                 return Ok(());
             }
@@ -760,8 +774,35 @@ impl Inner {
         let base = self.site_base().await;
         let session = site::open_session(&self.http, &base, &id_token).await?;
         self.secrets.set(site::DEVICE_TOKEN, &session.token)?;
+        self.remember_site_identity(session.identity).await;
+        if self.site_user_id.lock().await.is_none() || self.site_reverb.lock().await.is_none() {
+            if let Ok(body) = site::me(&self.http, &base, &session.token).await {
+                self.remember_site_identity(site::identity_from(&body)).await;
+            }
+        }
         self.site_connected.store(true, Ordering::Relaxed);
         Ok(())
+    }
+
+    async fn remember_site_identity(&self, identity: site::SiteIdentity) {
+        let mut changed = false;
+        if let Some(user_id) = identity.user_id.filter(|id| !id.trim().is_empty()) {
+            let mut current = self.site_user_id.lock().await;
+            if current.as_deref() != Some(user_id.as_str()) {
+                *current = Some(user_id);
+                changed = true;
+            }
+        }
+        if let Some(reverb) = identity.reverb.filter(|config| !config.key.trim().is_empty()) {
+            let mut current = self.site_reverb.lock().await;
+            if current.as_ref() != Some(&reverb) {
+                *current = Some(reverb);
+                changed = true;
+            }
+        }
+        if changed {
+            self.reverb_generation.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     async fn revoke_site_session(&self) {
@@ -886,6 +927,7 @@ impl Inner {
     async fn refresh_external(&self) {
         if let Err(err) = self.connect_site().await {
             self.site_connected.store(false, Ordering::Relaxed);
+            self.reverb_generation.fetch_add(1, Ordering::Relaxed);
             if self.account.lock().await.is_some() {
                 self.notice(&err.to_string()).await;
             }
@@ -897,6 +939,10 @@ impl Inner {
             self.desarrollo_loading.store(false, Ordering::Relaxed);
             return;
         }
+        self.reload_site_lists().await;
+    }
+
+    async fn reload_site_lists(&self) {
         let Ok(token) = self.device_token().await else {
             return;
         };
@@ -913,6 +959,75 @@ impl Inner {
             *self.desarrollo_tasks.lock().await = tasks;
         }
         self.desarrollo_loading.store(false, Ordering::Relaxed);
+    }
+
+    async fn watch_site_notices(self: Arc<Self>) {
+        let (push_tx, mut push_rx) = tokio::sync::mpsc::channel(32);
+        let inner = Arc::clone(&self);
+        tauri::async_runtime::spawn(async move {
+            while let Some(push) = push_rx.recv().await {
+                inner.handle_site_push(push).await;
+            }
+        });
+        loop {
+            let ready = self.site_connected.load(Ordering::Relaxed)
+                && self.site_user_id.lock().await.as_ref().is_some_and(|id| !id.is_empty())
+                && self.site_reverb.lock().await.as_ref().is_some_and(|config| !config.key.is_empty());
+            if !ready {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                continue;
+            }
+            let Ok(token) = self.device_token().await else {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                continue;
+            };
+            let generation = self.reverb_generation.load(Ordering::Relaxed);
+            let user_id = self.site_user_id.lock().await.clone().unwrap_or_default();
+            let reverb = self.site_reverb.lock().await.clone().unwrap_or_default();
+            let base = self.site_base().await;
+            let (stop_tx, stop_rx) = tokio::sync::watch::channel(generation);
+            let watcher = Arc::clone(&self);
+            let watch_task = tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    let current = watcher.reverb_generation.load(Ordering::Relaxed);
+                    if current != generation || !watcher.site_connected.load(Ordering::Relaxed) {
+                        let _ = stop_tx.send(current);
+                        break;
+                    }
+                }
+            });
+            let _ = crate::infrastructure::reverb::listen_once(
+                &self.http,
+                &base,
+                &token,
+                &user_id,
+                &reverb,
+                push_tx.clone(),
+                stop_rx,
+                generation,
+            )
+            .await;
+            watch_task.abort();
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        }
+    }
+
+    async fn handle_site_push(&self, push: site::SitePush) {
+        match push {
+            site::SitePush::Notice(notice) => {
+                let _ = self.deliver_alert(&crate::domain::JoinAlert {
+                    key: format!("site:{}", notice.title),
+                    title: notice.title,
+                    body: notice.body,
+                    url: notice.url,
+                });
+            }
+            site::SitePush::Refresh => {
+                self.reload_site_lists().await;
+                self.emit_snapshot().await;
+            }
+        }
     }
 
     async fn secret_mask(&self, key: &str) -> String {
@@ -1147,6 +1262,9 @@ impl Inner {
                 let _ = self.secrets.delete(site::DEVICE_TOKEN);
                 *self.account.lock().await = None;
                 *self.access.lock().await = None;
+                *self.site_user_id.lock().await = None;
+                *self.site_reverb.lock().await = None;
+                self.reverb_generation.fetch_add(1, Ordering::Relaxed);
                 self.site_connected.store(false, Ordering::Relaxed);
                 return Err(AppError::message(
                     "La sesión de Google expiró. Vuelve a iniciar sesión.",
@@ -1454,6 +1572,8 @@ impl Inner {
             desarrollo_tasks: self.desarrollo_tasks.lock().await.clone(),
             work_logs: self.work_logs.lock().await.clone(),
             site_statuses: self.site_statuses.lock().await.clone(),
+            site_user_id: self.site_user_id.lock().await.clone(),
+            site_reverb: self.site_reverb.lock().await.clone(),
         };
         persist::save(&self.app, &data)
     }

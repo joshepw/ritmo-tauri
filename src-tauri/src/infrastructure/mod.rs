@@ -4,5 +4,6 @@ pub mod gravatar;
 pub mod links;
 pub mod oauth;
 pub mod persist;
+pub mod reverb;
 pub mod secrets;
 pub mod site;

@@ -50,7 +50,8 @@ La URL base es configurable. En local vale `https://website.test`. `RITMO_SITE_U
 
 Con el token de dispositivo, Ritmo llama:
 
-- `POST /ritmo/session` con `id_token`. La respuesta trae `token` (o `device_token`). La config de Reverb se ignora en este cliente.
+- `POST /ritmo/session` con `id_token`. La respuesta trae `token` (o `device_token`), el id de la persona y la config pública de Reverb.
+- `POST /broadcasting/auth` con el Bearer del dispositivo para `private-ritmo.{userId}`.
 - `DELETE /ritmo/session` al cerrar la sesión de Google.
 - `GET /ritmo/me`
 - `GET /ritmo/tasks` — tareas abiertas agrupadas por espacio y proyecto, o una lista plana.
@@ -60,7 +61,7 @@ Con el token de dispositivo, Ritmo llama:
 - `GET /ritmo/people` — personas con cumpleaños y ausencias aprobadas.
 - `GET /ritmo/clock` y `POST /ritmo/clock` con el intervalo del enfoque y `source=ritmo`.
 
-Los identificadores de tarea llevan el prefijo `site:`. En Hoy, Desarrollo muestra las tareas asignadas y el Directorio pone cumpleaños y ausencias en la agenda. Al cerrar un enfoque, el tiempo va a la tarea y el intervalo al reloj del sitio. Los avisos por Reverb no entran en este cliente.
+Los identificadores de tarea llevan el prefijo `site:`. En Hoy, Desarrollo muestra las tareas asignadas y el Directorio pone cumpleaños y ausencias en la agenda. Al cerrar un enfoque, el tiempo va a la tarea y el intervalo al reloj del sitio. Ritmo se suscribe a `private-ritmo.{userId}` con la config de Reverb de la sesión. Un `RitmoNotice` (título, cuerpo, url) sale como aviso nativo, igual que las reuniones. Los avisos de reunión siguen locales. Si llega un cambio de `task`, `absence` o `employee_profile`, se refrescan tareas y personas.
 
 ## Qué hace cada servicio
 
