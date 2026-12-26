@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::domain::{Account, AppError};
 
 pub const REFRESH_TOKEN: &str = "google-refresh";
+pub const ID_TOKEN: &str = "google-id-token";
 pub const GEMINI_KEY: &str = "gemini-api-key";
 
 #[derive(Clone, Debug)]
@@ -156,6 +157,7 @@ pub async fn exchange_code(
 pub struct TokenSet {
     pub access_token: String,
     pub refresh_token: Option<String>,
+    pub id_token: Option<String>,
     pub expires_at: DateTime<Local>,
     pub scopes: Vec<String>,
 }
@@ -212,6 +214,7 @@ struct TokenResponse {
     access_token: String,
     expires_in: i64,
     refresh_token: Option<String>,
+    id_token: Option<String>,
     scope: Option<String>,
 }
 
@@ -262,6 +265,7 @@ fn read_token(text: &str) -> Result<TokenSet, AppError> {
     Ok(TokenSet {
         access_token: body.access_token,
         refresh_token: body.refresh_token,
+        id_token: body.id_token.filter(|token| !token.trim().is_empty()),
         expires_at: Local::now() + ChronoDuration::seconds(body.expires_in.max(30) - 30),
         scopes: body
             .scope
@@ -270,6 +274,28 @@ fn read_token(text: &str) -> Result<TokenSet, AppError> {
             .map(str::to_string)
             .collect(),
     })
+}
+
+pub fn id_token_expired(token: &str, now: DateTime<Local>) -> bool {
+    let Some(exp) = id_token_exp(token) else {
+        return true;
+    };
+    exp <= now.timestamp() + 60
+}
+
+fn id_token_exp(token: &str) -> Option<i64> {
+    let payload = token.split('.').nth(1)?;
+    let padded = match payload.len() % 4 {
+        2 => format!("{payload}=="),
+        3 => format!("{payload}="),
+        _ => payload.to_string(),
+    };
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(padded))
+        .ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value.get("exp").and_then(|item| item.as_i64().or_else(|| item.as_u64().map(|n| n as i64)))
 }
 
 fn read_code(mut stream: TcpStream, expected_state: &str) -> Result<String, AppError> {
@@ -409,6 +435,22 @@ mod tests {
             .to_string();
         assert!(error.contains("invalid_client"));
         assert!(!error.contains("access_token"));
+    }
+
+    #[test]
+    fn a_token_response_keeps_the_id_token() {
+        let tokens = read_token(
+            r#"{"access_token":"acc","expires_in":3600,"refresh_token":"ref","id_token":"aaa.bbb.ccc","scope":"openid email"}"#,
+        )
+        .unwrap();
+        assert_eq!(tokens.access_token, "acc");
+        assert_eq!(tokens.id_token.as_deref(), Some("aaa.bbb.ccc"));
+        assert_eq!(tokens.refresh_token.as_deref(), Some("ref"));
+    }
+
+    #[test]
+    fn an_id_token_without_exp_is_treated_as_expired() {
+        assert!(id_token_expired("not-a-jwt", Local::now()));
     }
 
     #[test]

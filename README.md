@@ -29,14 +29,14 @@ Ritmo vive junto al reloj. Abre la agenda del día, únete a la reunión que est
 - Muestra el día en la barra de menú y se abre con un clic o con ⌥⌘Espacio. El atajo se puede cambiar.
 - Marca la reunión en curso y deja unirse a Meet, Zoom, Teams, Webex, Slack y otros enlaces.
 - Lleva un pomodoro ligado a una tarea, con descansos y una pausa cuando empieza una reunión.
-- Reúne Google Tasks y ClickUp, y las notas se quedan en este equipo.
+- Reúne Google Tasks y las tareas de Desarrollo del sitio, y las notas se quedan en este equipo.
 - Resume el día con Gemini a partir de la agenda y las tareas.
 - Abre Google Chat en su propia ventana.
 - Busca actualizaciones firmadas en las releases de este repositorio.
 
 ## Privacidad
 
-Ritmo usa una sola cuenta de Google. Las claves de Gemini, Factorial y ClickUp, y la sesión de Google, se guardan en el llavero de macOS. No van en el repositorio ni en el binario.
+Ritmo usa una sola cuenta de Google. Esa misma cuenta abre PixelPay: el `id_token` crea una sesión de dispositivo y el token queda en el llavero. La clave de Gemini también se guarda ahí. No van en el repositorio ni en el binario.
 
 Cómo crear cada clave está en [docs/claves.md](docs/claves.md). La misma guía se abre desde Preferencias → Claves.
 

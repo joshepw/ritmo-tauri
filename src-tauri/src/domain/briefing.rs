@@ -31,8 +31,8 @@ pub struct DayContext<'a> {
     pub tasks: &'a [TaskItem],
     pub notes: &'a [Note],
     pub mail: &'a [MailHint],
-    pub factorial: &'a [CalendarEvent],
-    pub clickup: &'a [TaskItem],
+    pub directory: &'a [CalendarEvent],
+    pub desarrollo: &'a [TaskItem],
     pub connected: bool,
 }
 
@@ -100,8 +100,8 @@ pub fn suggestions(ctx: &DayContext<'_>, prefs: &Preferences) -> Vec<Suggestion>
     if let Some(item) = calendar_insight(ctx, prefs) {
         items.push(item);
     }
-    items.extend(factorial_today(ctx));
-    items.extend(clickup_focus(ctx));
+    items.extend(directory_today(ctx));
+    items.extend(desarrollo_focus(ctx));
     if let Some(item) = task_focus(ctx) {
         items.push(item);
     }
@@ -117,7 +117,7 @@ pub fn suggestions(ctx: &DayContext<'_>, prefs: &Preferences) -> Vec<Suggestion>
         compact: false,
     }));
     items.truncate(6);
-    items.extend(factorial_ahead(ctx));
+    items.extend(directory_ahead(ctx));
     items
 }
 
@@ -262,7 +262,7 @@ fn brief_sentence_helps(sentence: &str) -> bool {
 
 fn calendar_insight(ctx: &DayContext<'_>, prefs: &Preferences) -> Option<Suggestion> {
     let next = ctx.events.iter().filter(|event| {
-        !event.all_day && !event.declined && event.event_type != "factorial" && event.end > ctx.now
+        !event.all_day && !event.declined && event.event_type != "directory" && event.event_type != "factorial" && event.end > ctx.now
     }).min_by_key(|event| event.start)?;
     let in_progress = next.start <= ctx.now;
     if !in_progress && next.start.date_naive() > ctx.now.date_naive() {
@@ -305,9 +305,9 @@ fn calendar_insight(ctx: &DayContext<'_>, prefs: &Preferences) -> Option<Suggest
     })
 }
 
-fn factorial_today(ctx: &DayContext<'_>) -> Vec<Suggestion> {
+fn directory_today(ctx: &DayContext<'_>) -> Vec<Suggestion> {
     let today = ctx.now.date_naive();
-    ctx.factorial
+    ctx.directory
         .iter()
         .filter(|event| event.start.date_naive() <= today && event.end.date_naive() > today)
         .take(2)
@@ -334,9 +334,9 @@ fn factorial_today(ctx: &DayContext<'_>) -> Vec<Suggestion> {
         .collect()
 }
 
-fn clickup_focus(ctx: &DayContext<'_>) -> Vec<Suggestion> {
+fn desarrollo_focus(ctx: &DayContext<'_>) -> Vec<Suggestion> {
     let today = ctx.now.date_naive();
-    let open: Vec<&TaskItem> = ctx.clickup.iter().filter(|task| !task.done).collect();
+    let open: Vec<&TaskItem> = ctx.desarrollo.iter().filter(|task| !task.done).collect();
     let mut ranked: Vec<&TaskItem> = open.iter().copied().filter(|task| priority_rank(&task.priority).is_some()).collect();
     ranked.sort_by_key(|task| priority_rank(&task.priority).unwrap_or(9));
     if !ranked.is_empty() {
@@ -390,12 +390,12 @@ fn focus_suggestion(task: &TaskItem, label: &str, today: chrono::NaiveDate) -> S
     }
 }
 
-fn factorial_ahead(ctx: &DayContext<'_>) -> Vec<Suggestion> {
+fn directory_ahead(ctx: &DayContext<'_>) -> Vec<Suggestion> {
     use std::collections::HashSet;
     let today = ctx.now.date_naive();
     let until = today + chrono::Duration::days(15);
     let mut upcoming: Vec<&CalendarEvent> = ctx
-        .factorial
+        .directory
         .iter()
         .filter(|event| {
             let day = event.start.date_naive();
@@ -406,7 +406,7 @@ fn factorial_ahead(ctx: &DayContext<'_>) -> Vec<Suggestion> {
     let mut seen = HashSet::new();
     let mut picked = Vec::new();
     for event in upcoming {
-        if !seen.insert(factorial_key(event)) {
+        if !seen.insert(directory_key(event)) {
             continue;
         }
         picked.push(event);
@@ -442,7 +442,7 @@ fn factorial_ahead(ctx: &DayContext<'_>) -> Vec<Suggestion> {
         .collect()
 }
 
-fn factorial_key(event: &CalendarEvent) -> String {
+fn directory_key(event: &CalendarEvent) -> String {
     let mut parts = event.id.split(':');
     let kind = parts.nth(1).unwrap_or("dia");
     let id = parts.next().unwrap_or(event.id.as_str());
@@ -582,8 +582,8 @@ mod tests {
             tasks: &tasks,
             notes: &[],
             mail: &mail,
-            factorial: &[],
-            clickup: &[],
+            directory: &[],
+            desarrollo: &[],
             connected: true,
         };
         let text = local_summary(&ctx, &prefs);
@@ -600,14 +600,14 @@ mod tests {
     }
 
     #[test]
-    fn insights_use_todays_factorial_and_urgent_clickup() {
+    fn insights_use_todays_directory_and_urgent_desarrollo() {
         let now = Local.with_ymd_and_hms(2026, 11, 5, 9, 0, 0).unwrap();
         let day = now.date_naive();
         let start = day.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).earliest().unwrap();
         let end = (day + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).earliest().unwrap();
         let birthday = CalendarEvent {
-            id: "factorial:birthday:2:2026-11-05".into(),
-            calendar_id: "factorial".into(),
+            id: "directory:birthday:2:2026-11-05".into(),
+            calendar_id: "directory".into(),
             calendar_color: "#ff5a36".into(),
             title: "Cumpleaños de Ana".into(),
             start,
@@ -617,10 +617,10 @@ mod tests {
             description: "Cumpleaños".into(),
             declined: false,
             conference_url: String::new(),
-            event_type: "factorial".into(),
+            event_type: "directory".into(),
         };
         let urgent = TaskItem {
-            id: "clickup:1".into(),
+            id: "site:1".into(),
             title: "Arreglar el pago".into(),
             due: None,
             done: false,
@@ -636,7 +636,7 @@ mod tests {
         };
         let soon_day = day + Duration::days(10);
         let soon = CalendarEvent {
-            id: format!("factorial:birthday:3:{soon_day}"),
+            id: format!("directory:birthday:3:{soon_day}"),
             title: "Cumpleaños de Luis".into(),
             start: soon_day.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).earliest().unwrap(),
             end: (soon_day + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).earliest().unwrap(),
@@ -645,7 +645,7 @@ mod tests {
         };
         let later_day = day + Duration::days(20);
         let later = CalendarEvent {
-            id: format!("factorial:birthday:4:{later_day}"),
+            id: format!("directory:birthday:4:{later_day}"),
             title: "Cumpleaños de Marta".into(),
             start: later_day.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).earliest().unwrap(),
             end: (later_day + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).earliest().unwrap(),
@@ -653,22 +653,22 @@ mod tests {
         };
         let leave_day = day + Duration::days(2);
         let leave = CalendarEvent {
-            id: format!("factorial:leave:9:{leave_day}"),
+            id: format!("directory:leave:9:{leave_day}"),
             title: "Ana".into(),
             description: "Vacaciones".into(),
             start: leave_day.and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).earliest().unwrap(),
             end: (leave_day + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap().and_local_timezone(Local).earliest().unwrap(),
             ..birthday.clone()
         };
-        let factorial = [birthday, soon, later, leave];
+        let directory = [birthday, soon, later, leave];
         let ctx = DayContext {
             now,
             events: &[],
             tasks: &[],
             notes: &[],
             mail: &[],
-            factorial: &factorial,
-            clickup: &[urgent],
+            directory: &directory,
+            desarrollo: &[urgent],
             connected: true,
         };
         let ideas = suggestions(&ctx, &Preferences::default());
