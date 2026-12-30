@@ -33,6 +33,10 @@ pub struct Persisted {
     pub work_logs: Vec<WorkLog>,
     #[serde(default, alias = "clickupStatuses")]
     pub site_statuses: HashMap<String, crate::infrastructure::site::StatusCache>,
+    #[serde(default)]
+    pub site_user_id: Option<String>,
+    #[serde(default)]
+    pub site_reverb: Option<crate::infrastructure::site::ReverbConfig>,
 }
 
 pub fn load(app: &AppHandle) -> Persisted {

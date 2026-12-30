@@ -30,6 +30,7 @@ Ritmo vive junto al reloj. Abre la agenda del día, únete a la reunión que est
 - Marca la reunión en curso y deja unirse a Meet, Zoom, Teams, Webex, Slack y otros enlaces.
 - Lleva un pomodoro ligado a una tarea, con descansos y una pausa cuando empieza una reunión.
 - Reúne Google Tasks y las tareas de Desarrollo del sitio, y las notas se quedan en este equipo.
+- Muestra los avisos de PixelPay como notificaciones nativas. Los de reunión siguen saliendo del reloj local.
 - Resume el día con Gemini a partir de la agenda y las tareas.
 - Abre Google Chat en su propia ventana.
 - Busca actualizaciones firmadas en las releases de este repositorio.

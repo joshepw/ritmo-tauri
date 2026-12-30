@@ -62,9 +62,40 @@ pub struct TaskPreview {
     pub subtasks: Vec<TaskPreview>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReverbConfig {
+    pub key: String,
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    #[serde(default)]
+    pub auth_endpoint: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SiteIdentity {
+    pub user_id: Option<String>,
+    pub reverb: Option<ReverbConfig>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Session {
     pub token: String,
+    pub identity: SiteIdentity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SiteNotice {
+    pub title: String,
+    pub body: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SitePush {
+    Notice(SiteNotice),
+    Refresh,
 }
 
 pub enum ClockResult {
@@ -110,10 +141,111 @@ pub async fn open_session(http: &reqwest::Client, base: &str, id_token: &str) ->
         &serde_json::json!({ "id_token": id_token, "idToken": id_token }),
     )
     .await?;
+    let identity = identity_from(&body);
     let body = unwrap_data(&body);
     let token = text_field(&body, &["token", "device_token", "deviceToken", "access_token"])
         .ok_or_else(|| AppError::message("El sitio no devolvió el token del dispositivo."))?;
-    Ok(Session { token })
+    Ok(Session { token, identity })
+}
+
+pub fn identity_from(value: &Value) -> SiteIdentity {
+    let root = unwrap_data(value);
+    let user_id = user_id_from(value).or_else(|| user_id_from(&root));
+    let reverb = reverb_from(value).or_else(|| reverb_from(&root));
+    SiteIdentity { user_id, reverb }
+}
+
+pub fn channel_name(user_id: &str) -> String {
+    format!("private-ritmo.{user_id}")
+}
+
+pub fn socket_url(config: &ReverbConfig, base: &str) -> Result<String, AppError> {
+    let filled = fill_reverb(config, base);
+    if filled.key.trim().is_empty() || filled.host.trim().is_empty() {
+        return Err(AppError::message("El sitio no devolvió la config pública de Reverb."));
+    }
+    let scheme = if filled.tls { "wss" } else { "ws" };
+    let key = urlencoding::encode(filled.key.trim());
+    Ok(format!(
+        "{scheme}://{}:{}/app/{key}?protocol=7&client=ritmo&version=0.2.2",
+        filled.host.trim(),
+        filled.port
+    ))
+}
+
+pub fn fill_reverb(config: &ReverbConfig, base: &str) -> ReverbConfig {
+    let mut next = config.clone();
+    if next.host.trim().is_empty() {
+        next.host = host_from_base(base);
+    }
+    if next.port == 0 {
+        next.port = if next.tls { 443 } else { 80 };
+    }
+    if next.auth_endpoint.trim().is_empty() {
+        next.auth_endpoint = "/broadcasting/auth".into();
+    }
+    next
+}
+
+pub async fn authorize_channel(
+    http: &reqwest::Client,
+    base: &str,
+    token: &str,
+    auth_endpoint: &str,
+    socket_id: &str,
+    channel: &str,
+) -> Result<String, AppError> {
+    let endpoint = auth_endpoint.trim();
+    let url = if endpoint.starts_with("https://") || endpoint.starts_with("http://") {
+        endpoint.to_string()
+    } else {
+        let path = if endpoint.starts_with('/') {
+            endpoint.to_string()
+        } else {
+            format!("/{endpoint}")
+        };
+        format!("{}{path}", base.trim_end_matches('/'))
+    };
+    let response = http
+        .post(url)
+        .header("accept", "application/json")
+        .header("x-requested-with", "XMLHttpRequest")
+        .bearer_auth(token.trim())
+        .timeout(StdDuration::from_secs(20))
+        .form(&[("socket_id", socket_id), ("channel_name", channel)])
+        .send()
+        .await
+        .map_err(|_| AppError::message("No se pudo autorizar el canal de avisos."))?;
+    let body = read_json(response).await?;
+    let root = unwrap_data(&body);
+    text_field(&root, &["auth"])
+        .or_else(|| text_field(&body, &["auth"]))
+        .ok_or_else(|| AppError::message("El sitio no autorizó el canal de avisos."))
+}
+
+pub fn pushes_from_event(event: &str, data: &Value) -> Vec<SitePush> {
+    let name = event_name(event);
+    if name.starts_with("pusher:") || name.starts_with("pusher_internal:") {
+        return Vec::new();
+    }
+    let payload = event_payload(data);
+    let mut pushes = Vec::new();
+    if is_notice_event(&name) {
+        if let Some(notice) = notice_from(&payload) {
+            pushes.push(SitePush::Notice(notice));
+        }
+    }
+    if is_refresh_event(&name, &payload) {
+        pushes.push(SitePush::Refresh);
+    }
+    pushes
+}
+
+pub fn event_belongs_to_channel(channel: Option<&str>, expected: &str) -> bool {
+    match channel.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => name == expected,
+        None => true,
+    }
 }
 
 pub async fn revoke_session(http: &reqwest::Client, base: &str, token: &str) -> Result<(), AppError> {
@@ -792,6 +924,135 @@ fn unwrap_data(value: &Value) -> Value {
     value.get("data").cloned().unwrap_or_else(|| value.clone())
 }
 
+fn user_id_from(value: &Value) -> Option<String> {
+    json_id(value.get("user_id").unwrap_or(&Value::Null))
+        .or_else(|| json_id(value.get("userId").unwrap_or(&Value::Null)))
+        .or_else(|| value.get("user").and_then(|user| json_id(user.get("id").unwrap_or(user))))
+        .or_else(|| value.get("me").and_then(|user| json_id(user.get("id").unwrap_or(user))))
+        .or_else(|| json_id(value.get("id").unwrap_or(&Value::Null)))
+}
+
+fn reverb_from(value: &Value) -> Option<ReverbConfig> {
+    for key in ["reverb", "broadcast", "broadcasting", "echo", "pusher", "websocket"] {
+        if let Some(found) = value.get(key).and_then(reverb_config) {
+            return Some(found);
+        }
+    }
+    reverb_config(value)
+}
+
+fn reverb_config(value: &Value) -> Option<ReverbConfig> {
+    let key = text_field(value, &["key", "app_key", "appKey", "reverb_key", "reverbKey"])?;
+    let host = text_field(value, &["host", "wsHost", "ws_host", "hostname", "reverb_host", "reverbHost"]).unwrap_or_default();
+    let scheme = text_field(value, &["scheme", "wsScheme", "ws_scheme"]).unwrap_or_default();
+    let tls = value
+        .get("tls")
+        .and_then(Value::as_bool)
+        .or_else(|| value.get("forceTLS").and_then(Value::as_bool))
+        .or_else(|| value.get("force_tls").and_then(Value::as_bool))
+        .unwrap_or_else(|| {
+            matches!(scheme.as_str(), "https" | "wss")
+                || (!scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("ws") && scheme.is_empty())
+        });
+    let port = port_field(value, tls);
+    let auth_endpoint = text_field(value, &["auth_endpoint", "authEndpoint", "authEndpointPath", "auth"])
+        .filter(|endpoint| endpoint.starts_with('/') || endpoint.starts_with("http"))
+        .unwrap_or_default();
+    Some(ReverbConfig {
+        key,
+        host: host_only(&host),
+        port,
+        tls,
+        auth_endpoint,
+    })
+}
+
+fn port_field(value: &Value, tls: bool) -> u16 {
+    let keys = if tls {
+        ["wssPort", "wss_port", "port", "wsPort", "ws_port"]
+    } else {
+        ["wsPort", "ws_port", "port", "wssPort", "wss_port"]
+    };
+    for key in keys {
+        if let Some(port) = value.get(key).and_then(json_port) {
+            return port;
+        }
+    }
+    0
+}
+
+fn json_port(value: &Value) -> Option<u16> {
+    value
+        .as_u64()
+        .or_else(|| value.as_i64().and_then(|port| u64::try_from(port).ok()))
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port > 0)
+}
+
+fn host_only(host: &str) -> String {
+    let trimmed = host.trim().trim_end_matches('/');
+    let without_scheme = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        .or_else(|| trimmed.strip_prefix("wss://"))
+        .or_else(|| trimmed.strip_prefix("ws://"))
+        .unwrap_or(trimmed);
+    without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .split(':')
+        .next()
+        .unwrap_or(without_scheme)
+        .to_string()
+}
+
+fn host_from_base(base: &str) -> String {
+    host_only(base)
+}
+
+fn event_name(event: &str) -> String {
+    event.trim().trim_start_matches('.').to_string()
+}
+
+fn event_payload(data: &Value) -> Value {
+    match data {
+        Value::String(text) => serde_json::from_str(text).unwrap_or_else(|_| data.clone()),
+        other => other.clone(),
+    }
+}
+
+fn is_notice_event(name: &str) -> bool {
+    name == "RitmoNotice"
+}
+
+fn notice_from(payload: &Value) -> Option<SiteNotice> {
+    let title = text_field(payload, &["title"]).unwrap_or_default();
+    let body = text_field(payload, &["body"]).unwrap_or_default();
+    let url = text_field(payload, &["url"]).unwrap_or_default();
+    if title.is_empty() && body.is_empty() {
+        return None;
+    }
+    Some(SiteNotice { title, body, url })
+}
+
+fn is_refresh_event(name: &str, payload: &Value) -> bool {
+    let mut hay = name.to_ascii_lowercase();
+    for key in ["model", "type", "resource", "entity", "kind", "event", "table"] {
+        if let Some(value) = text_field(payload, &[key]) {
+            hay.push(' ');
+            hay.push_str(&value.to_ascii_lowercase());
+        }
+    }
+    hay.contains("employee_profile")
+        || hay.contains("employee-profile")
+        || hay.contains("employeeprofile")
+        || hay.contains("absence")
+        || hay.contains("ausencia")
+        || (hay.contains("task") && !hay.contains("ritmonotice"))
+}
+
 fn task_rows(value: &Value) -> Vec<&Value> {
     if let Some(rows) = value.as_array() {
         return rows.iter().collect();
@@ -1136,5 +1397,85 @@ mod tests {
     fn the_local_site_url_is_the_default() {
         assert_eq!(base_url(""), DEFAULT_BASE_URL);
         assert_eq!(base_url("https://pixelpay.test/"), "https://pixelpay.test");
+    }
+
+    #[test]
+    fn session_keeps_the_user_and_the_public_reverb_config() {
+        let identity = identity_from(&serde_json::json!({
+            "token": "dev-token",
+            "user": { "id": 42 },
+            "reverb": {
+                "key": "ritmo-key",
+                "host": "website.test",
+                "port": 8080,
+                "scheme": "https",
+                "authEndpoint": "/broadcasting/auth"
+            }
+        }));
+        assert_eq!(identity.user_id.as_deref(), Some("42"));
+        let reverb = identity.reverb.expect("reverb");
+        assert_eq!(reverb.key, "ritmo-key");
+        assert_eq!(reverb.host, "website.test");
+        assert_eq!(reverb.port, 8080);
+        assert!(reverb.tls);
+        assert_eq!(channel_name("42"), "private-ritmo.42");
+        assert_eq!(
+            socket_url(&reverb, "https://website.test").unwrap(),
+            "wss://website.test:8080/app/ritmo-key?protocol=7&client=ritmo&version=0.2.2"
+        );
+    }
+
+    #[test]
+    fn echo_style_reverb_config_fills_the_site_host() {
+        let identity = identity_from(&serde_json::json!({
+            "id": 7,
+            "broadcast": {
+                "appKey": "public",
+                "wsHost": "",
+                "wssPort": 443,
+                "forceTLS": true
+            }
+        }));
+        assert_eq!(identity.user_id.as_deref(), Some("7"));
+        let filled = fill_reverb(&identity.reverb.expect("reverb"), "https://website.test");
+        assert_eq!(filled.host, "website.test");
+        assert_eq!(filled.port, 443);
+        assert_eq!(filled.auth_endpoint, "/broadcasting/auth");
+    }
+
+    #[test]
+    fn ritmo_notice_and_model_changes_are_classified() {
+        let notices = pushes_from_event(
+            "RitmoNotice",
+            &serde_json::json!("{\"title\":\"Nueva tarea\",\"body\":\"Informe\",\"url\":\"https://website.test/admin/desarrollo/12\"}"),
+        );
+        assert_eq!(
+            notices,
+            vec![SitePush::Notice(SiteNotice {
+                title: "Nueva tarea".into(),
+                body: "Informe".into(),
+                url: "https://website.test/admin/desarrollo/12".into(),
+            })]
+        );
+        assert!(event_belongs_to_channel(Some("private-ritmo.42"), "private-ritmo.42"));
+        assert!(!event_belongs_to_channel(Some("private-ritmo.7"), "private-ritmo.42"));
+        assert!(pushes_from_event(
+            "App\\Events\\RitmoNotice",
+            &serde_json::json!({"title": "Nueva tarea", "body": "Informe", "url": "https://website.test"}),
+        )
+        .is_empty());
+        assert_eq!(
+            pushes_from_event("task.updated", &serde_json::json!({"id": 12})),
+            vec![SitePush::Refresh]
+        );
+        assert_eq!(
+            pushes_from_event(".AbsenceUpdated", &serde_json::json!({"model": "absence"})),
+            vec![SitePush::Refresh]
+        );
+        assert_eq!(
+            pushes_from_event("EmployeeProfileSaved", &serde_json::json!({})),
+            vec![SitePush::Refresh]
+        );
+        assert!(pushes_from_event("pusher:ping", &serde_json::json!({})).is_empty());
     }
 }

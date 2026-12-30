@@ -23,8 +23,8 @@ Sirve para las tareas de Desarrollo, los cumpleaños y las ausencias del Directo
 
 1. Entra en Ritmo con la cuenta de Google de la empresa.
 2. Ritmo pide el `id_token` de Google y lo envía a `POST /ritmo/session` del sitio.
-3. El sitio devuelve un token de dispositivo. Ritmo lo guarda en el llavero, servicio `app.ritmo.desktop`.
-4. En **Preferencias → Cuenta** verás si PixelPay quedó conectado.
+3. El sitio devuelve un token de dispositivo y la config pública de Reverb. Ritmo guarda el token en el llavero, servicio `app.ritmo.desktop`.
+4. En **Preferencias → Cuenta** verás si PixelPay quedó conectado. Los avisos del admin llegan por Reverb como notificaciones nativas.
 
 En local el sitio es `https://website.test`. Cámbialo con la variable `RITMO_SITE_URL` o con la preferencia `siteUrl`. Cerrar la sesión de Google revoca el dispositivo.
 
