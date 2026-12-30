@@ -49,11 +49,9 @@ pub struct Snapshot {
     pub suggestions: Vec<SuggestionDto>,
     pub preferences: PrefsDto,
     pub gemini_key_set: bool,
-    pub factorial_key_set: bool,
-    pub clickup_key_set: bool,
     pub gemini_key_mask: String,
-    pub factorial_key_mask: String,
-    pub clickup_key_mask: String,
+    pub site_connected: bool,
+    pub site_url: String,
     pub events_loading: bool,
     pub tasks_loading: bool,
     pub clickup_loading: bool,
@@ -230,8 +228,7 @@ pub struct PrefsDto {
     pub svc_tasks: bool,
     pub svc_chat: bool,
     pub svc_gemini: bool,
-    pub svc_factorial: bool,
-    pub svc_clickup: bool,
+    pub site_url: String,
     pub chat_ui: String,
     pub shortcut: String,
     pub bubble_avatar: bool,
@@ -256,16 +253,13 @@ pub struct PresentInput<'a> {
     pub calendars: &'a [RemoteCalendar],
     pub oauth_configured: bool,
     pub gemini_key_set: bool,
-    pub factorial_key_set: bool,
-    pub clickup_key_set: bool,
     pub gemini_key_mask: String,
-    pub factorial_key_mask: String,
-    pub clickup_key_mask: String,
+    pub site_connected: bool,
     pub events_loading: bool,
     pub tasks_loading: bool,
     pub clickup_loading: bool,
-    pub factorial_events: &'a [CalendarEvent],
-    pub clickup_tasks: &'a [TaskItem],
+    pub directory_events: &'a [CalendarEvent],
+    pub desarrollo_tasks: &'a [TaskItem],
     pub links: &'a HashMap<String, MeetingLink>,
     pub links_pending: bool,
     pub account_avatar: String,
@@ -276,8 +270,8 @@ pub struct PresentInput<'a> {
 pub fn present(input: PresentInput<'_>) -> Snapshot {
     let connected = input.account.is_some();
     let mut agenda_events = input.events.to_vec();
-    if input.prefs.service_factorial {
-        agenda_events.extend(input.factorial_events.iter().cloned());
+    if input.site_connected {
+        agenda_events.extend(input.directory_events.iter().cloned());
     }
     let agenda = crate::domain::build_agenda_with(
         input.now,
@@ -321,8 +315,8 @@ pub fn present(input: PresentInput<'_>) -> Snapshot {
         next_join_url: agenda.next.join_url,
         show_next: agenda.next.event_id.is_empty() || agenda.next.starts_at.date_naive() <= today_date,
         tasks: task_rows(input.tasks, today_date, false),
-        clickup_tasks: task_rows(input.clickup_tasks, today_date, false),
-        clickup_groups: clickup_groups(input.clickup_tasks, today_date),
+        clickup_tasks: task_rows(input.desarrollo_tasks, today_date, false),
+        clickup_groups: clickup_groups(input.desarrollo_tasks, today_date),
         notes: input
             .notes
             .iter()
@@ -352,8 +346,8 @@ pub fn present(input: PresentInput<'_>) -> Snapshot {
                     tasks: input.tasks,
                     notes: input.notes,
                     mail: input.mail,
-                    factorial: if input.prefs.service_factorial { input.factorial_events } else { &[] },
-                    clickup: if input.prefs.service_clickup { input.clickup_tasks } else { &[] },
+                    directory: if input.site_connected { input.directory_events } else { &[] },
+                    desarrollo: if input.site_connected { input.desarrollo_tasks } else { &[] },
                     connected,
                 },
                 input.prefs,
@@ -373,11 +367,9 @@ pub fn present(input: PresentInput<'_>) -> Snapshot {
         },
         preferences: prefs_dto(input.prefs),
         gemini_key_set: input.gemini_key_set,
-        factorial_key_set: input.factorial_key_set,
-        clickup_key_set: input.clickup_key_set,
         gemini_key_mask: input.gemini_key_mask,
-        factorial_key_mask: input.factorial_key_mask,
-        clickup_key_mask: input.clickup_key_mask,
+        site_connected: input.site_connected,
+        site_url: crate::infrastructure::site::base_url(&input.prefs.site_url),
         events_loading: input.events_loading,
         tasks_loading: input.tasks_loading,
         clickup_loading: input.clickup_loading,
@@ -690,8 +682,7 @@ fn prefs_dto(prefs: &Preferences) -> PrefsDto {
         svc_tasks: prefs.service_tasks,
         svc_chat: prefs.service_chat,
         svc_gemini: prefs.service_gemini,
-        svc_factorial: prefs.service_factorial,
-        svc_clickup: prefs.service_clickup,
+        site_url: prefs.site_url.clone(),
         chat_ui: prefs.chat_ui.clone(),
         shortcut: shortcut_label(&prefs.panel_shortcut),
         bubble_avatar: prefs.bubble_avatar,

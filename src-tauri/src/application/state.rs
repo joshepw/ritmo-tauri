@@ -23,7 +23,7 @@ use crate::infrastructure::links;
 use crate::infrastructure::oauth::{self, fetch_profile, refresh_access, OAuthConfig};
 use crate::infrastructure::persist::{self, Persisted};
 use crate::infrastructure::secrets::{self, KeyringSecrets};
-use crate::infrastructure::{clickup, factorial};
+use crate::infrastructure::site;
 use crate::domain::{AssistantPort, Clock};
 
 #[cfg(target_os = "macos")]
@@ -136,14 +136,12 @@ pub struct Inner {
     links_pending: AtomicBool,
     link_cache: Mutex<HashMap<String, MeetingLink>>,
     setup_done: AtomicBool,
-    factorial_events: Mutex<Vec<CalendarEvent>>,
-    clickup_tasks: Mutex<Vec<TaskItem>>,
+    directory_events: Mutex<Vec<CalendarEvent>>,
+    desarrollo_tasks: Mutex<Vec<TaskItem>>,
     work_logs: Mutex<Vec<WorkLog>>,
-    factorial_employee: Mutex<Option<String>>,
-    factorial_ready: AtomicBool,
-    clickup_team: Mutex<Option<String>>,
-    clickup_loading: AtomicBool,
-    clickup_statuses: Mutex<HashMap<String, clickup::StatusCache>>,
+    site_connected: AtomicBool,
+    desarrollo_loading: AtomicBool,
+    site_statuses: Mutex<HashMap<String, site::StatusCache>>,
     known_update: Mutex<Option<KnownUpdate>>,
     app: AppHandle,
     mail_cache: Mutex<Vec<crate::domain::MailHint>>,
@@ -209,14 +207,12 @@ impl AppState {
             links_pending: AtomicBool::new(false),
             link_cache: Mutex::new(HashMap::new()),
             setup_done: AtomicBool::new(disk.setup_complete),
-            factorial_events: Mutex::new(disk.factorial_events.clone()),
-            clickup_tasks: Mutex::new(disk.clickup_tasks.clone()),
+            directory_events: Mutex::new(disk.directory_events.clone()),
+            desarrollo_tasks: Mutex::new(disk.desarrollo_tasks.clone()),
             work_logs: Mutex::new(disk.work_logs.clone()),
-            factorial_employee: Mutex::new(disk.factorial_employee_id.clone()),
-            factorial_ready: AtomicBool::new(disk.factorial_employee_id.is_some()),
-            clickup_team: Mutex::new(disk.clickup_team_id.clone()),
-            clickup_loading: AtomicBool::new(false),
-            clickup_statuses: Mutex::new(disk.clickup_statuses.clone()),
+            site_connected: AtomicBool::new(false),
+            desarrollo_loading: AtomicBool::new(false),
+            site_statuses: Mutex::new(disk.site_statuses.clone()),
             known_update: Mutex::new(None),
             app: app.clone(),
             mail_cache: Mutex::new(Vec::new()),
@@ -290,10 +286,9 @@ impl Inner {
         let pomodoro = self.pomodoro.lock().await.clone();
         let calendars = self.calendars.lock().await.clone();
         let gemini_mask = self.secret_mask(oauth::GEMINI_KEY).await;
-        let factorial_mask = self.secret_mask(secrets::FACTORIAL_KEY).await;
-        let clickup_mask = self.secret_mask(secrets::CLICKUP_KEY).await;
-        let factorial_events = self.factorial_events.lock().await.clone();
-        let clickup_tasks = self.clickup_tasks.lock().await.clone();
+        let directory_events = self.directory_events.lock().await.clone();
+        let desarrollo_tasks = self.desarrollo_tasks.lock().await.clone();
+        let site_connected = self.site_connected.load(Ordering::Relaxed);
         let (links, links_pending) = self.agenda_links().await;
         let account_avatar = match account.as_ref() {
             Some(account) if !account.email.is_empty() => self.account_avatar(&account.email).await,
@@ -316,16 +311,13 @@ impl Inner {
             calendars: &calendars,
             oauth_configured: self.oauth.configured(),
             gemini_key_set: !gemini_mask.is_empty(),
-            factorial_key_set: !factorial_mask.is_empty(),
-            clickup_key_set: !clickup_mask.is_empty(),
             gemini_key_mask: gemini_mask,
-            factorial_key_mask: factorial_mask,
-            clickup_key_mask: clickup_mask,
+            site_connected,
             events_loading: self.events_loading.load(Ordering::Relaxed),
             tasks_loading: self.tasks_loading.load(Ordering::Relaxed),
-            clickup_loading: self.clickup_loading.load(Ordering::Relaxed),
-            factorial_events: &factorial_events,
-            clickup_tasks: &clickup_tasks,
+            clickup_loading: self.desarrollo_loading.load(Ordering::Relaxed),
+            directory_events: &directory_events,
+            desarrollo_tasks: &desarrollo_tasks,
             links: &links,
             links_pending,
             account_avatar,
@@ -385,8 +377,8 @@ impl Inner {
         }
         self.meeting_side_effects(&prefs, now).await;
         let mut events = self.events.lock().await.clone();
-        if prefs.service_factorial {
-            events.extend(self.factorial_events.lock().await.clone());
+        if self.site_connected.load(Ordering::Relaxed) {
+            events.extend(self.directory_events.lock().await.clone());
         }
         let pomodoro = self.pomodoro.lock().await.clone();
         let connected = self.account.lock().await.is_some();
@@ -408,13 +400,20 @@ impl Inner {
     }
 
     pub async fn sign_out(&self) -> Result<(), AppError> {
+        self.revoke_site_session().await;
         let _ = self.secrets.delete(oauth::REFRESH_TOKEN);
+        let _ = self.secrets.delete(oauth::ID_TOKEN);
+        let _ = self.secrets.delete(site::DEVICE_TOKEN);
         *self.access.lock().await = None;
         *self.account.lock().await = None;
         *self.events.lock().await = Vec::new();
         *self.tasks.lock().await = Vec::new();
         *self.sync_tokens.lock().await = HashMap::new();
         *self.calendars.lock().await = Vec::new();
+        self.directory_events.lock().await.clear();
+        self.desarrollo_tasks.lock().await.clear();
+        self.site_statuses.lock().await.clear();
+        self.site_connected.store(false, Ordering::Relaxed);
         self.persist().await?;
         self.emit_snapshot().await;
         Ok(())
@@ -467,8 +466,7 @@ impl Inner {
                 key.as_str(),
                 "svcCal"
                     | "svcTasks"
-                    | "svcFactorial"
-                    | "svcClickup"
+                    | "siteUrl"
                     | "range"
                     | "hideDeclined"
                     | "detectDesc"
@@ -521,8 +519,8 @@ impl Inner {
     }
 
     pub async fn toggle_task(&self, task_id: &str) -> Result<(), AppError> {
-        if clickup::is_clickup_task(task_id) {
-            return self.complete_clickup_task(task_id).await;
+        if site::is_site_task(task_id) {
+            return self.complete_site_task(task_id).await;
         }
         if !self.prefs.lock().await.service_tasks {
             return Err(AppError::message("Activa Google Tasks en Cuenta."));
@@ -715,53 +713,62 @@ impl Inner {
         Ok(())
     }
 
-    pub async fn set_factorial_key(&self, key: &str) -> Result<(), AppError> {
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(AppError::message("La clave está vacía."));
+    async fn site_base(&self) -> String {
+        site::base_url(&self.prefs.lock().await.site_url)
+    }
+
+    async fn remember_id_token(&self, tokens: &oauth::TokenSet) -> Result<(), AppError> {
+        if let Some(id_token) = tokens.id_token.as_deref().filter(|token| !token.trim().is_empty()) {
+            self.secrets.set(oauth::ID_TOKEN, id_token)?;
         }
-        factorial::check_key(&self.http, key).await?;
-        self.secrets.set(secrets::FACTORIAL_KEY, key)?;
-        self.prefs.lock().await.service_factorial = true;
-        self.persist().await?;
-        let _ = self.refresh_remote().await;
         Ok(())
     }
 
-    pub async fn clear_factorial_key(&self) -> Result<(), AppError> {
-        self.secrets.delete(secrets::FACTORIAL_KEY)?;
-        self.prefs.lock().await.service_factorial = false;
-        self.factorial_events.lock().await.clear();
-        *self.factorial_employee.lock().await = None;
-        self.factorial_ready.store(false, Ordering::Relaxed);
-        self.persist().await?;
-        self.emit_snapshot().await;
-        Ok(())
-    }
-
-    pub async fn set_clickup_key(&self, key: &str) -> Result<(), AppError> {
-        let key = key.trim();
-        if key.is_empty() {
-            return Err(AppError::message("La clave está vacía."));
+    async fn current_id_token(&self) -> Result<String, AppError> {
+        if let Some(token) = self.secrets.get(oauth::ID_TOKEN)?.filter(|token| !token.trim().is_empty()) {
+            if !oauth::id_token_expired(&token, self.clock.now()) {
+                return Ok(token);
+            }
         }
-        clickup::check_key(&self.http, key).await?;
-        self.clickup_statuses.lock().await.clear();
-        self.secrets.set(secrets::CLICKUP_KEY, key)?;
-        self.prefs.lock().await.service_clickup = true;
-        self.persist().await?;
-        let _ = self.refresh_remote().await;
+        let _ = self.access_token().await?;
+        self.secrets
+            .get(oauth::ID_TOKEN)?
+            .filter(|token| !token.trim().is_empty())
+            .ok_or_else(|| AppError::message("Google no devolvió el token de identidad. Vuelve a iniciar sesión."))
+    }
+
+    async fn device_token(&self) -> Result<String, AppError> {
+        self.secrets
+            .get(site::DEVICE_TOKEN)?
+            .filter(|token| !token.trim().is_empty())
+            .ok_or_else(|| AppError::message("PixelPay todavía no está conectado."))
+    }
+
+    async fn connect_site(&self) -> Result<(), AppError> {
+        if self.account.lock().await.is_none() && self.secrets.get(oauth::REFRESH_TOKEN)?.is_none() {
+            self.site_connected.store(false, Ordering::Relaxed);
+            return Ok(());
+        }
+        if let Ok(token) = self.device_token().await {
+            let base = self.site_base().await;
+            if site::me(&self.http, &base, &token).await.is_ok() {
+                self.site_connected.store(true, Ordering::Relaxed);
+                return Ok(());
+            }
+        }
+        let id_token = self.current_id_token().await?;
+        let base = self.site_base().await;
+        let session = site::open_session(&self.http, &base, &id_token).await?;
+        self.secrets.set(site::DEVICE_TOKEN, &session.token)?;
+        self.site_connected.store(true, Ordering::Relaxed);
         Ok(())
     }
 
-    pub async fn clear_clickup_key(&self) -> Result<(), AppError> {
-        self.secrets.delete(secrets::CLICKUP_KEY)?;
-        self.prefs.lock().await.service_clickup = false;
-        self.clickup_tasks.lock().await.clear();
-        self.clickup_statuses.lock().await.clear();
-        *self.clickup_team.lock().await = None;
-        self.persist().await?;
-        self.emit_snapshot().await;
-        Ok(())
+    async fn revoke_site_session(&self) {
+        let base = self.site_base().await;
+        if let Ok(token) = self.device_token().await {
+            let _ = site::revoke_session(&self.http, &base, &token).await;
+        }
     }
 
     async fn sign_in_with(&self, prefs: &Preferences) -> Result<(), AppError> {
@@ -784,6 +791,7 @@ impl Inner {
         if let Some(refresh) = &tokens.refresh_token {
             self.secrets.set(oauth::REFRESH_TOKEN, refresh)?;
         }
+        self.remember_id_token(&tokens).await?;
         let mut account = fetch_profile(&self.http, &tokens.access_token).await?;
         account.scopes = tokens.scopes;
         *self.access.lock().await = Some(CachedAccess {
@@ -791,6 +799,9 @@ impl Inner {
             expires_at: tokens.expires_at,
         });
         *self.account.lock().await = Some(account);
+        if let Err(err) = self.connect_site().await {
+            self.notice(&err.to_string()).await;
+        }
         Ok(())
     }
 
@@ -873,43 +884,35 @@ impl Inner {
     }
 
     async fn refresh_external(&self) {
+        if let Err(err) = self.connect_site().await {
+            self.site_connected.store(false, Ordering::Relaxed);
+            if self.account.lock().await.is_some() {
+                self.notice(&err.to_string()).await;
+            }
+            return;
+        }
+        if !self.site_connected.load(Ordering::Relaxed) {
+            self.directory_events.lock().await.clear();
+            self.desarrollo_tasks.lock().await.clear();
+            self.desarrollo_loading.store(false, Ordering::Relaxed);
+            return;
+        }
+        let Ok(token) = self.device_token().await else {
+            return;
+        };
+        let base = self.site_base().await;
         let prefs = self.prefs.lock().await.clone();
-        if prefs.service_factorial {
-            if let Ok(Some(key)) = self.secrets.get(secrets::FACTORIAL_KEY) {
-                if !key.trim().is_empty() {
-                    let email = self.account.lock().await.as_ref().map(|account| account.email.clone());
-                    let today = self.clock.now().date_naive();
-                    let horizon = today + chrono::Duration::days(i64::from(prefs.range_days).max(15));
-                    if let Ok(agenda) =
-                        factorial::load(&self.http, key.trim(), email.as_deref(), today, horizon).await
-                    {
-                        *self.factorial_events.lock().await = agenda.events;
-                        *self.factorial_employee.lock().await = agenda.employee_id;
-                        self.factorial_ready.store(true, Ordering::Relaxed);
-                    }
-                }
-            }
-        } else {
-            self.factorial_events.lock().await.clear();
+        let email = self.account.lock().await.as_ref().map(|account| account.email.clone());
+        let today = self.clock.now().date_naive();
+        let horizon = today + chrono::Duration::days(i64::from(prefs.range_days).max(15));
+        if let Ok(events) = site::people_events(&self.http, &base, &token, today, horizon, email.as_deref()).await {
+            *self.directory_events.lock().await = events;
         }
-        if prefs.service_clickup {
-            if let Ok(Some(token)) = self.secrets.get(secrets::CLICKUP_KEY) {
-                if !token.trim().is_empty() {
-                    self.clickup_loading.store(true, Ordering::Relaxed);
-                    if let Ok(workspace) = clickup::workspace(&self.http, token.trim()).await {
-                        *self.clickup_team.lock().await = Some(workspace.team_id.clone());
-                        if let Ok(tasks) = clickup::assigned_tasks(&self.http, token.trim(), &workspace).await {
-                            *self.clickup_tasks.lock().await = tasks;
-                        }
-                        self.warm_status_cache(token.trim()).await;
-                    }
-                    self.clickup_loading.store(false, Ordering::Relaxed);
-                }
-            }
-        } else {
-            self.clickup_tasks.lock().await.clear();
-            self.clickup_loading.store(false, Ordering::Relaxed);
+        self.desarrollo_loading.store(true, Ordering::Relaxed);
+        if let Ok(tasks) = site::assigned_tasks(&self.http, &base, &token).await {
+            *self.desarrollo_tasks.lock().await = tasks;
         }
+        self.desarrollo_loading.store(false, Ordering::Relaxed);
     }
 
     async fn secret_mask(&self, key: &str) -> String {
@@ -926,213 +929,136 @@ impl Inner {
     }
 
     async fn queue_work(&self, interval: FocusInterval) {
-        let prefs = self.prefs.lock().await.clone();
-        let clickup = interval.task_id.as_deref().is_some_and(clickup::is_clickup_task) && prefs.service_clickup;
-        let factorial = prefs.service_factorial;
-        if !clickup && !factorial {
+        if !self.site_connected.load(Ordering::Relaxed) && self.secrets.get(site::DEVICE_TOKEN).ok().flatten().is_none() {
             return;
         }
+        let task = interval.task_id.as_deref().is_some_and(site::is_site_task);
         self.work_logs.lock().await.push(WorkLog {
             started_at: interval.started_at,
             ended_at: interval.ended_at,
             task_id: interval.task_id,
-            factorial,
-            clickup,
+            clock: true,
+            task,
         });
     }
 
     async fn flush_work_logs(&self) {
-        let prefs = self.prefs.lock().await.clone();
         let pending = self.work_logs.lock().await.clone();
         if pending.is_empty() {
             return;
         }
         let mut kept = Vec::new();
         for mut log in pending {
-            if log.factorial && !prefs.service_factorial {
-                log.factorial = false;
-            }
-            if log.clickup && !prefs.service_clickup {
-                log.clickup = false;
-            }
-            if log.factorial {
-                match self.post_factorial(&log).await {
-                    Ok(factorial::ClockResult::Saved) => log.factorial = false,
-                    Ok(factorial::ClockResult::OpenShift) => {
-                        log.factorial = false;
-                        self.notice("Factorial ya tiene un turno abierto. Este enfoque no se fichó.").await;
-                    }
-                    Ok(factorial::ClockResult::UnknownEmployee) => {
-                        log.factorial = false;
-                        self.notice("No encontré tu ficha en Factorial. El correo de Google tiene que coincidir.").await;
+            if log.clock {
+                match self.post_clock(&log).await {
+                    Ok(site::ClockResult::Saved) => log.clock = false,
+                    Ok(site::ClockResult::OpenShift) => {
+                        log.clock = false;
+                        self.notice("El sitio ya tiene un fichaje abierto. Este enfoque no se registró en el reloj.").await;
                     }
                     Err(_) => {}
                 }
             }
-            if log.clickup {
-                if self.post_clickup(&log).await.is_ok() {
-                    log.clickup = false;
+            if log.task {
+                if self.post_task_time(&log).await.is_ok() {
+                    log.task = false;
                 }
             }
-            if log.factorial || log.clickup {
+            if log.clock || log.task {
                 kept.push(log);
             }
         }
         *self.work_logs.lock().await = kept;
     }
 
-    async fn post_factorial(&self, log: &WorkLog) -> Result<factorial::ClockResult, AppError> {
-        if !self.factorial_ready.load(Ordering::Relaxed) {
-            return Err(AppError::message("Factorial todavía no está listo."));
-        }
-        let Some(employee) = self.factorial_employee.lock().await.clone() else {
-            return Ok(factorial::ClockResult::UnknownEmployee);
-        };
-        let Some(key) = self.secrets.get(secrets::FACTORIAL_KEY)?.filter(|key| !key.trim().is_empty()) else {
-            return Ok(factorial::ClockResult::UnknownEmployee);
-        };
-        factorial::clock_interval(&self.http, key.trim(), &employee, log.started_at, log.ended_at).await
+    async fn post_clock(&self, log: &WorkLog) -> Result<site::ClockResult, AppError> {
+        let token = self.device_token().await?;
+        let base = self.site_base().await;
+        site::clock_interval(&self.http, &base, &token, log.started_at, log.ended_at).await
     }
 
-    async fn complete_clickup_task(&self, task_id: &str) -> Result<(), AppError> {
-        if !self.prefs.lock().await.service_clickup {
-            return Err(AppError::message("Activa ClickUp en Cuenta."));
+    async fn complete_site_task(&self, task_id: &str) -> Result<(), AppError> {
+        if !self.site_connected.load(Ordering::Relaxed) {
+            return Err(AppError::message("Conecta PixelPay iniciando sesión con Google."));
         }
-        let known = self.clickup_tasks.lock().await.iter().any(|task| task.id == task_id);
+        let known = self.desarrollo_tasks.lock().await.iter().any(|task| task.id == task_id);
         if !known {
             return Err(AppError::message("No encontré esa tarea."));
         }
-        let Some(token) = self.secrets.get(secrets::CLICKUP_KEY)?.filter(|key| !key.trim().is_empty()) else {
-            return Err(AppError::message("Falta la clave de ClickUp."));
-        };
-        clickup::complete_task(&self.http, token.trim(), task_id).await?;
-        self.clickup_tasks.lock().await.retain(|task| task.id != task_id);
+        let token = self.device_token().await?;
+        let base = self.site_base().await;
+        site::complete_task(&self.http, &base, &token, task_id).await?;
+        self.desarrollo_tasks.lock().await.retain(|task| task.id != task_id);
         self.persist().await?;
         Ok(())
     }
 
-    pub async fn clickup_preview(&self, task_id: &str) -> Result<clickup::TaskPreview, AppError> {
-        if !self.prefs.lock().await.service_clickup {
-            return Err(AppError::message("Activa ClickUp en Cuenta."));
-        }
-        if !clickup::is_clickup_task(task_id) {
+    pub async fn clickup_preview(&self, task_id: &str) -> Result<site::TaskPreview, AppError> {
+        if !site::is_site_task(task_id) {
             return Err(AppError::message("No encontré esa tarea."));
         }
-        let Some(token) = self.secrets.get(secrets::CLICKUP_KEY)?.filter(|key| !key.trim().is_empty()) else {
-            return Err(AppError::message("Falta la clave de ClickUp."));
-        };
-        clickup::task_preview(&self.http, token.trim(), task_id).await
+        let token = self.device_token().await?;
+        let base = self.site_base().await;
+        site::task_preview(&self.http, &base, &token, task_id).await
     }
 
-    pub async fn clickup_statuses(&self, task_id: &str) -> Result<(String, Vec<clickup::ListStatus>), AppError> {
-        if !self.prefs.lock().await.service_clickup {
-            return Err(AppError::message("Activa ClickUp en Cuenta."));
-        }
+    pub async fn clickup_statuses(&self, task_id: &str) -> Result<(String, Vec<site::ListStatus>), AppError> {
         let task = self
-            .clickup_tasks
+            .desarrollo_tasks
             .lock()
             .await
             .iter()
             .find(|task| task.id == task_id)
             .cloned()
             .ok_or_else(|| AppError::message("No encontré esa tarea."))?;
-        let Some(token) = self.secrets.get(secrets::CLICKUP_KEY)?.filter(|key| !key.trim().is_empty()) else {
-            return Err(AppError::message("Falta la clave de ClickUp."));
-        };
-        let token = token.trim();
         let key = Self::status_key(&task);
         if let Some(statuses) = self.cached_statuses(&key).await {
             return Ok((task.status, statuses));
         }
-        let list = if task.clickup_list.is_empty() {
-            let list = clickup::list_id(&self.http, token, task_id).await?;
-            if let Some(slot) = self.clickup_tasks.lock().await.iter_mut().find(|item| item.id == task_id) {
-                slot.clickup_list = list.clone();
-            }
-            list
-        } else {
-            task.clickup_list
-        };
-        let statuses = clickup::statuses(&self.http, token, &list).await?;
+        let token = self.device_token().await?;
+        let base = self.site_base().await;
+        let statuses = site::statuses(&self.http, &base, &token, task_id).await?;
         self.store_statuses(&key, statuses.clone()).await;
         Ok((task.status, statuses))
     }
 
-fn status_key(task: &crate::domain::TaskItem) -> String {
-    if !task.clickup_group.is_empty() {
-        return task.clickup_group.clone();
+    fn status_key(task: &crate::domain::TaskItem) -> String {
+        if !task.clickup_group.is_empty() {
+            return task.clickup_group.clone();
+        }
+        if !task.clickup_list.is_empty() {
+            return format!("project:{}", task.clickup_list);
+        }
+        task.id.clone()
     }
-    if !task.clickup_list.is_empty() {
-        return format!("list:{}", task.clickup_list);
-    }
-    String::new()
-}
 
-    async fn cached_statuses(&self, key: &str) -> Option<Vec<clickup::ListStatus>> {
+    async fn cached_statuses(&self, key: &str) -> Option<Vec<site::ListStatus>> {
         if key.is_empty() {
             return None;
         }
-        self.clickup_statuses
+        self.site_statuses
             .lock()
             .await
             .get(key)
-            .filter(|row| !row.statuses.is_empty())
+            .filter(|row| {
+                !row.statuses.is_empty()
+                    && self.clock.now().timestamp() - row.fetched_at < site::STATUS_TTL_SECS
+            })
             .map(|row| row.statuses.clone())
     }
 
-    async fn store_statuses(&self, key: &str, statuses: Vec<clickup::ListStatus>) {
+    async fn store_statuses(&self, key: &str, statuses: Vec<site::ListStatus>) {
         if key.is_empty() || statuses.is_empty() {
             return;
         }
-        self.clickup_statuses.lock().await.insert(
+        self.site_statuses.lock().await.insert(
             key.to_string(),
-            clickup::StatusCache {
+            site::StatusCache {
                 statuses,
                 fetched_at: self.clock.now().timestamp(),
             },
         );
         let _ = self.persist().await;
-    }
-
-    async fn warm_status_cache(&self, token: &str) {
-        let tasks = self.clickup_tasks.lock().await.clone();
-        let mut wanted = HashMap::new();
-        for task in &tasks {
-            let key = Self::status_key(task);
-            if key.is_empty() || task.clickup_list.is_empty() {
-                continue;
-            }
-            wanted.entry(key).or_insert_with(|| task.clickup_list.clone());
-        }
-        let now = self.clock.now().timestamp();
-        let mut stale = Vec::new();
-        {
-            let cache = self.clickup_statuses.lock().await;
-            for (key, list) in wanted {
-                let fresh = cache.get(&key).is_some_and(|row| {
-                    !row.statuses.is_empty() && now.saturating_sub(row.fetched_at) < clickup::STATUS_TTL_SECS
-                });
-                if !fresh {
-                    stale.push((key, list));
-                }
-            }
-        }
-        let mut changed = false;
-        for (key, list) in stale {
-            if let Ok(statuses) = clickup::statuses(&self.http, token, &list).await {
-                self.clickup_statuses.lock().await.insert(
-                    key,
-                    clickup::StatusCache {
-                        statuses,
-                        fetched_at: now,
-                    },
-                );
-                changed = true;
-            }
-        }
-        if changed {
-            let _ = self.persist().await;
-        }
     }
 
     pub async fn remember_update(&self, available: bool, current: String, version: String, notes: String) {
@@ -1149,18 +1075,14 @@ fn status_key(task: &crate::domain::TaskItem) -> String {
     }
 
     pub async fn set_clickup_status(&self, task_id: &str, status: &str) -> Result<(), AppError> {
-        if !self.prefs.lock().await.service_clickup {
-            return Err(AppError::message("Activa ClickUp en Cuenta."));
-        }
-        let known = self.clickup_tasks.lock().await.iter().any(|task| task.id == task_id);
+        let known = self.desarrollo_tasks.lock().await.iter().any(|task| task.id == task_id);
         if !known {
             return Err(AppError::message("No encontré esa tarea."));
         }
-        let Some(token) = self.secrets.get(secrets::CLICKUP_KEY)?.filter(|key| !key.trim().is_empty()) else {
-            return Err(AppError::message("Falta la clave de ClickUp."));
-        };
-        let change = clickup::set_status(&self.http, token.trim(), task_id, status).await?;
-        let mut tasks = self.clickup_tasks.lock().await;
+        let token = self.device_token().await?;
+        let base = self.site_base().await;
+        let change = site::set_status(&self.http, &base, &token, task_id, status).await?;
+        let mut tasks = self.desarrollo_tasks.lock().await;
         if change.closes {
             tasks.retain(|task| task.id != task_id);
         } else if let Some(task) = tasks.iter_mut().find(|task| task.id == task_id) {
@@ -1173,21 +1095,13 @@ fn status_key(task: &crate::domain::TaskItem) -> String {
         Ok(())
     }
 
-    async fn post_clickup(&self, log: &WorkLog) -> Result<(), AppError> {
-        let Some(task_id) = log.task_id.clone().filter(|id| clickup::is_clickup_task(id)) else {
+    async fn post_task_time(&self, log: &WorkLog) -> Result<(), AppError> {
+        let Some(task_id) = log.task_id.clone().filter(|id| site::is_site_task(id)) else {
             return Ok(());
         };
-        let Some(token) = self.secrets.get(secrets::CLICKUP_KEY)?.filter(|key| !key.trim().is_empty()) else {
-            return Err(AppError::message("Falta la clave de ClickUp."));
-        };
-        let team = if let Some(team) = self.clickup_team.lock().await.clone() {
-            team
-        } else {
-            let workspace = clickup::workspace(&self.http, token.trim()).await?;
-            *self.clickup_team.lock().await = Some(workspace.team_id.clone());
-            workspace.team_id
-        };
-        clickup::log_time(&self.http, token.trim(), &team, &task_id, log.started_at, log.ended_at).await
+        let token = self.device_token().await?;
+        let base = self.site_base().await;
+        site::log_time(&self.http, &base, &token, &task_id, log.started_at, log.ended_at).await
     }
 
     async fn resolve_links(&self) {
@@ -1229,8 +1143,11 @@ fn status_key(task: &crate::domain::TaskItem) -> String {
             Ok(tokens) => tokens,
             Err(err) if session_expired(&err) => {
                 let _ = self.secrets.delete(oauth::REFRESH_TOKEN);
+                let _ = self.secrets.delete(oauth::ID_TOKEN);
+                let _ = self.secrets.delete(site::DEVICE_TOKEN);
                 *self.account.lock().await = None;
                 *self.access.lock().await = None;
+                self.site_connected.store(false, Ordering::Relaxed);
                 return Err(AppError::message(
                     "La sesión de Google expiró. Vuelve a iniciar sesión.",
                 ));
@@ -1240,6 +1157,7 @@ fn status_key(task: &crate::domain::TaskItem) -> String {
         if let Some(refresh) = &tokens.refresh_token {
             self.secrets.set(oauth::REFRESH_TOKEN, refresh)?;
         }
+        self.remember_id_token(&tokens).await?;
         let access = tokens.access_token.clone();
         if self.account.lock().await.is_none() {
             let mut account = fetch_profile(&self.http, &access).await?;
@@ -1298,8 +1216,9 @@ fn status_key(task: &crate::domain::TaskItem) -> String {
         let prefs = self.prefs.lock().await.clone();
         let events = self.events.lock().await.clone();
         let tasks = self.tasks.lock().await.clone();
-        let factorial = self.factorial_events.lock().await.clone();
-        let clickup = self.clickup_tasks.lock().await.clone();
+        let directory = self.directory_events.lock().await.clone();
+        let desarrollo = self.desarrollo_tasks.lock().await.clone();
+        let site_connected = self.site_connected.load(Ordering::Relaxed);
         let notes = self.notes.lock().await.clone();
         let connected = self.account.lock().await.is_some();
         let mail = self.load_mail(&prefs).await;
@@ -1309,8 +1228,8 @@ fn status_key(task: &crate::domain::TaskItem) -> String {
             tasks: &tasks,
             notes: &notes,
             mail: &mail,
-            factorial: if prefs.service_factorial { &factorial } else { &[] },
-            clickup: if prefs.service_clickup { &clickup } else { &[] },
+            directory: if site_connected { &directory } else { &[] },
+            desarrollo: if site_connected { &desarrollo } else { &[] },
             connected,
         };
         let local = local_summary(&ctx, &prefs);
@@ -1531,12 +1450,10 @@ fn status_key(task: &crate::domain::TaskItem) -> String {
             tasks: self.tasks.lock().await.clone(),
             calendar_revision: 2,
             setup_complete: self.setup_done.load(Ordering::Relaxed),
-            factorial_events: self.factorial_events.lock().await.clone(),
-            clickup_tasks: self.clickup_tasks.lock().await.clone(),
+            directory_events: self.directory_events.lock().await.clone(),
+            desarrollo_tasks: self.desarrollo_tasks.lock().await.clone(),
             work_logs: self.work_logs.lock().await.clone(),
-            factorial_employee_id: self.factorial_employee.lock().await.clone(),
-            clickup_team_id: self.clickup_team.lock().await.clone(),
-            clickup_statuses: self.clickup_statuses.lock().await.clone(),
+            site_statuses: self.site_statuses.lock().await.clone(),
         };
         persist::save(&self.app, &data)
     }

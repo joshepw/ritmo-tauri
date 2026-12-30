@@ -211,7 +211,7 @@ pub async fn set_clickup_status(
 pub async fn clickup_preview(
     state: State<'_, AppState>,
     task_id: String,
-) -> Result<crate::infrastructure::clickup::TaskPreview, String> {
+) -> Result<crate::infrastructure::site::TaskPreview, String> {
     state.inner.clickup_preview(&task_id).await.map_err(failure)
 }
 
@@ -285,30 +285,6 @@ pub async fn set_gemini_key(state: State<'_, AppState>, key: String) -> Result<S
 #[tauri::command]
 pub async fn clear_gemini_key(state: State<'_, AppState>) -> Result<Snapshot, String> {
     state.inner.clear_gemini_key().await.map_err(failure)?;
-    Ok(state.inner.snapshot().await)
-}
-
-#[tauri::command]
-pub async fn set_factorial_key(state: State<'_, AppState>, key: String) -> Result<Snapshot, String> {
-    state.inner.set_factorial_key(&key).await.map_err(failure)?;
-    Ok(state.inner.snapshot().await)
-}
-
-#[tauri::command]
-pub async fn clear_factorial_key(state: State<'_, AppState>) -> Result<Snapshot, String> {
-    state.inner.clear_factorial_key().await.map_err(failure)?;
-    Ok(state.inner.snapshot().await)
-}
-
-#[tauri::command]
-pub async fn set_clickup_key(state: State<'_, AppState>, key: String) -> Result<Snapshot, String> {
-    state.inner.set_clickup_key(&key).await.map_err(failure)?;
-    Ok(state.inner.snapshot().await)
-}
-
-#[tauri::command]
-pub async fn clear_clickup_key(state: State<'_, AppState>) -> Result<Snapshot, String> {
-    state.inner.clear_clickup_key().await.map_err(failure)?;
     Ok(state.inner.snapshot().await)
 }
 

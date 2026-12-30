@@ -51,7 +51,7 @@ footer{padding:10px 16px 14px;flex:none}
 <body>
 <div id="app">
   <header data-tauri-drag-region="deep">
-    <span data-tauri-drag-region="deep">ClickUp</span>
+    <span data-tauri-drag-region="deep">Desarrollo</span>
     <button id="close" title="Cerrar" type="button">✕</button>
   </header>
   <div id="scroll">
@@ -64,7 +64,7 @@ footer{padding:10px 16px 14px;flex:none}
     <div id="subtasks"></div>
   </div>
   <footer>
-    <button id="open" type="button" hidden>Ver en ClickUp</button>
+    <button id="open" type="button" hidden>Ver en el sitio</button>
   </footer>
 </div>
 <script>
@@ -244,7 +244,7 @@ function renderSubtask(preview, nested) {
     const open = document.createElement('button');
     open.className = 'open';
     open.type = 'button';
-    open.textContent = 'Ver en ClickUp';
+    open.textContent = 'Ver en el sitio';
     open.addEventListener('click', () => invoke('open_meeting', { url }));
     card.appendChild(open);
   }

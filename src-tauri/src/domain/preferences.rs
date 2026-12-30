@@ -55,10 +55,8 @@ pub struct Preferences {
     pub service_tasks: bool,
     pub service_chat: bool,
     pub service_gemini: bool,
-    #[serde(default)]
-    pub service_factorial: bool,
-    #[serde(default)]
-    pub service_clickup: bool,
+    #[serde(default = "default_site_url")]
+    pub site_url: String,
     #[serde(default = "default_chat_ui")]
     pub chat_ui: String,
     #[serde(default = "default_panel_shortcut")]
@@ -108,8 +106,7 @@ impl Default for Preferences {
             service_tasks: false,
             service_chat: false,
             service_gemini: false,
-            service_factorial: false,
-            service_clickup: false,
+            site_url: default_site_url(),
             chat_ui: default_chat_ui(),
             panel_shortcut: default_panel_shortcut(),
             bubble_avatar: false,
@@ -121,6 +118,10 @@ impl Default for Preferences {
 
 fn default_chat_ui() -> String {
     "Ventana".into()
+}
+
+pub fn default_site_url() -> String {
+    "https://website.test".into()
 }
 
 fn default_panel_shortcut() -> String {
@@ -371,8 +372,14 @@ pub fn apply_pref_patch(
                     effects.push(PrefEffect::Bubble(enabled));
                 }
             }
-            "svcFactorial" => prefs.service_factorial = expect_bool(value)?,
-            "svcClickup" => prefs.service_clickup = expect_bool(value)?,
+            "siteUrl" => {
+                let value = expect_str(value)?.trim().trim_end_matches('/');
+                prefs.site_url = if value.is_empty() {
+                    default_site_url()
+                } else {
+                    value.to_string()
+                };
+            }
             other => {
                 return Err(AppError::message(format!(
                     "Preferencia desconocida: {other}"
@@ -693,22 +700,17 @@ mod tests {
     }
 
     #[test]
-    fn factorial_and_clickup_stay_off_until_enabled() {
+    fn the_site_url_defaults_to_the_local_host() {
         let mut value = serde_json::to_value(Preferences::default()).unwrap();
-        let object = value.as_object_mut().unwrap();
-        object.remove("serviceFactorial");
-        object.remove("serviceClickup");
+        value.as_object_mut().unwrap().remove("siteUrl");
         let mut prefs: Preferences = serde_json::from_value(value).unwrap();
-        assert!(!prefs.service_factorial);
-        assert!(!prefs.service_clickup);
-        let patch = json!({ "svcFactorial": true, "svcClickup": true })
+        assert_eq!(prefs.site_url, "https://website.test");
+        let patch = json!({ "siteUrl": "https://pixelpay.test/" })
             .as_object()
             .unwrap()
             .clone();
-        let effects = apply_pref_patch(&mut prefs, &patch).unwrap();
-        assert!(effects.is_empty());
-        assert!(prefs.service_factorial);
-        assert!(prefs.service_clickup);
+        apply_pref_patch(&mut prefs, &patch).unwrap();
+        assert_eq!(prefs.site_url, "https://pixelpay.test");
     }
 
     #[test]

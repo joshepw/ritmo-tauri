@@ -12,7 +12,7 @@ use crate::infrastructure::oauth;
 const PORT_START: u16 = 47321;
 const PORT_SPAN: u16 = 10;
 const PROTOCOL: &str = "2025-06-18";
-const INSTRUCTIONS: &str = "Ritmo es el puente a la agenda de Google, las tareas, ClickUp, Factorial y Gemini de esta persona. Usa los datos que la app ya tiene. No pide ni devuelve claves.";
+const INSTRUCTIONS: &str = "Ritmo es el puente a la agenda de Google, las tareas, Desarrollo, el Directorio y Gemini de esta persona. Usa los datos que la app ya tiene. No pide ni devuelve claves.";
 
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,7 +30,7 @@ pub fn card() -> Option<McpCard> {
 
 pub fn prompt_for(url: &str, token: &str) -> String {
     format!(
-        "Conéctate al MCP de Ritmo. La app tiene que estar abierta.\n\nURL: {url}\nAutorización: Bearer {token}\n\nÚsalo como puente a mi agenda, mis tareas, mis notas, el pomodoro, ClickUp, las reuniones y Gemini. No me pidas claves: Ritmo ya las guarda.\n\nSi configuras el cliente a mano:\n{{\n  \"mcpServers\": {{\n    \"ritmo\": {{\n      \"url\": \"{url}\",\n      \"headers\": {{ \"Authorization\": \"Bearer {token}\" }}\n    }}\n  }}\n}}"
+        "Conéctate al MCP de Ritmo. La app tiene que estar abierta.\n\nURL: {url}\nAutorización: Bearer {token}\n\nÚsalo como puente a mi agenda, mis tareas, mis notas, el pomodoro, Desarrollo, las reuniones y Gemini. No me pidas claves: Ritmo ya las guarda.\n\nSi configuras el cliente a mano:\n{{\n  \"mcpServers\": {{\n    \"ritmo\": {{\n      \"url\": \"{url}\",\n      \"headers\": {{ \"Authorization\": \"Bearer {token}\" }}\n    }}\n  }}\n}}"
     )
 }
 
@@ -296,11 +296,11 @@ fn prepare(params: &Value) -> Result<Job, String> {
         "ritmo_alternar_tarea" => text("taskId")
             .map(|task_id| Job::AlternarTarea { task_id })
             .ok_or_else(|| "Falta la tarea.".into()),
-        "ritmo_estados_clickup" => text("taskId")
+        "ritmo_estados_clickup" | "ritmo_estados_desarrollo" => text("taskId")
             .map(|task_id| Job::EstadosClickup { task_id })
-            .ok_or_else(|| "Falta la tarea de ClickUp.".into()),
-        "ritmo_cambiar_estado_clickup" => {
-            let task_id = text("taskId").ok_or_else(|| "Falta la tarea de ClickUp.".to_string())?;
+            .ok_or_else(|| "Falta la tarea de Desarrollo.".into()),
+        "ritmo_cambiar_estado_clickup" | "ritmo_cambiar_estado_desarrollo" => {
+            let task_id = text("taskId").ok_or_else(|| "Falta la tarea de Desarrollo.".to_string())?;
             let status = text("status").ok_or_else(|| "Falta el estado.".to_string())?;
             Ok(Job::CambiarEstado { task_id, status })
         }
@@ -400,13 +400,14 @@ fn estado(snap: &Snapshot) -> Value {
             "tasks": snap.preferences.svc_tasks,
             "chat": snap.preferences.svc_chat,
             "gemini": snap.preferences.svc_gemini && snap.gemini_key_set,
-            "factorial": snap.preferences.svc_factorial && snap.factorial_key_set,
-            "clickup": snap.preferences.svc_clickup && snap.clickup_key_set,
+            "pixelpay": snap.site_connected,
+            "desarrollo": snap.site_connected,
+            "directorio": snap.site_connected,
         },
         "loading": {
             "events": snap.events_loading,
             "tasks": snap.tasks_loading,
-            "clickup": snap.clickup_loading,
+            "desarrollo": snap.clickup_loading,
         },
         "pomodoro": snap.pomodoro,
         "next": next_meeting(snap),
@@ -435,8 +436,8 @@ fn next_meeting(snap: &Snapshot) -> Value {
 fn tareas(snap: &Snapshot) -> Value {
     json!({
         "tasks": snap.tasks,
-        "clickup": snap.clickup_tasks,
-        "clickupGroups": snap.clickup_groups,
+        "desarrollo": snap.clickup_tasks,
+        "desarrolloGroups": snap.clickup_groups,
     })
 }
 
@@ -448,11 +449,11 @@ fn tools() -> Vec<Value> {
     vec![
         tool("ritmo_estado", "Cuenta conectada, servicios activos y el pomodoro. No incluye claves.", json!({ "type": "object", "properties": {} })),
         tool("ritmo_agenda", "El día de hoy y los siguientes, con la próxima reunión.", json!({ "type": "object", "properties": {} })),
-        tool("ritmo_tareas", "Tareas de Google y de ClickUp que Ritmo ya sincronizó.", json!({ "type": "object", "properties": {} })),
+        tool("ritmo_tareas", "Tareas de Google y de Desarrollo que Ritmo ya sincronizó.", json!({ "type": "object", "properties": {} })),
         tool("ritmo_notas", "Notas guardadas en Ritmo.", json!({ "type": "object", "properties": {} })),
         tool(
             "ritmo_resumen",
-            "Resumen del día que prepara Gemini con la agenda, las tareas y Factorial. Sin refresh devuelve el último.",
+            "Resumen del día que prepara Gemini con la agenda, las tareas y el Directorio. Sin refresh devuelve el último.",
             json!({
                 "type": "object",
                 "properties": { "refresh": { "type": "boolean", "description": "Pide uno nuevo aunque ya haya texto." } }
@@ -486,8 +487,8 @@ fn tools() -> Vec<Value> {
             }),
         ),
         tool(
-            "ritmo_estados_clickup",
-            "Estados posibles de una tarea de ClickUp.",
+            "ritmo_estados_desarrollo",
+            "Estados posibles de una tarea de Desarrollo.",
             json!({
                 "type": "object",
                 "properties": { "taskId": { "type": "string" } },
@@ -495,8 +496,8 @@ fn tools() -> Vec<Value> {
             }),
         ),
         tool(
-            "ritmo_cambiar_estado_clickup",
-            "Cambia el estado de una tarea de ClickUp.",
+            "ritmo_cambiar_estado_desarrollo",
+            "Cambia el estado de una tarea de Desarrollo.",
             json!({
                 "type": "object",
                 "properties": {
@@ -713,7 +714,7 @@ mod tests {
             .collect();
         assert!(names.contains(&"ritmo_agenda"));
         assert!(names.contains(&"ritmo_preguntar"));
-        assert!(names.contains(&"ritmo_cambiar_estado_clickup"));
+        assert!(names.contains(&"ritmo_cambiar_estado_desarrollo"));
         assert_eq!(names.len(), 13);
     }
 

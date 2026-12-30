@@ -109,11 +109,9 @@
       suggestions: snap.suggestions || [],
       p: snap.preferences,
       geminiKeySet: snap.geminiKeySet,
-      factorialKeySet: !!snap.factorialKeySet,
-      clickupKeySet: !!snap.clickupKeySet,
+      siteConnected: !!snap.siteConnected,
+      siteUrl: snap.siteUrl || '',
       geminiKeyMask: snap.geminiKeyMask || '',
-      factorialKeyMask: snap.factorialKeyMask || '',
-      clickupKeyMask: snap.clickupKeyMask || '',
       remainingSecs: snap.pomodoro.remainingSecs,
       durationSecs: snap.pomodoro.durationSecs,
       running: snap.pomodoro.running,
@@ -353,10 +351,10 @@
       component.setState({ taskPulse: { id: taskId, phase: 'loading' } });
       try {
         const snap = await invoke('toggle_task', { taskId });
-        const clickup = String(taskId).indexOf('clickup:') === 0;
-        const items = clickup ? snap.clickupTasks || [] : snap.tasks || [];
+        const siteTask = String(taskId).indexOf('site:') === 0;
+        const items = siteTask ? snap.clickupTasks || [] : snap.tasks || [];
         const updated = items.find((task) => task.id === taskId);
-        const marked = clickup ? !updated || !!updated.done : !!(updated && updated.done);
+        const marked = siteTask ? !updated || !!updated.done : !!(updated && updated.done);
         if (!marked) {
           applySnapshot(component, snap);
           component.setState({ taskPulse: null });
@@ -462,52 +460,6 @@
         toast(component, error);
       }
     },
-    async setFactorialKey(component) {
-      const key = (component.state.factorialDraft || '').trim();
-      if (!key) {
-        toast(component, 'Pega la clave de Factorial en el campo.');
-        return;
-      }
-      try {
-        applySnapshot(component, await invoke('set_factorial_key', { key }));
-        component.setState({ factorialDraft: '' });
-        toast(component, 'Clave de Factorial guardada.');
-      } catch (error) {
-        toast(component, error);
-      }
-    },
-    async clearFactorialKey(component) {
-      try {
-        applySnapshot(component, await invoke('clear_factorial_key'));
-        component.setState({ factorialDraft: '' });
-        toast(component, 'Clave de Factorial quitada.');
-      } catch (error) {
-        toast(component, error);
-      }
-    },
-    async setClickupKey(component) {
-      const key = (component.state.clickupDraft || '').trim();
-      if (!key) {
-        toast(component, 'Pega la clave de ClickUp en el campo.');
-        return;
-      }
-      try {
-        applySnapshot(component, await invoke('set_clickup_key', { key }));
-        component.setState({ clickupDraft: '' });
-        toast(component, 'Clave de ClickUp guardada.');
-      } catch (error) {
-        toast(component, error);
-      }
-    },
-    async clearClickupKey(component) {
-      try {
-        applySnapshot(component, await invoke('clear_clickup_key'));
-        component.setState({ clickupDraft: '' });
-        toast(component, 'Clave de ClickUp quitada.');
-      } catch (error) {
-        toast(component, error);
-      }
-    },
     async clearGeminiKey(component) {
       try {
         applySnapshot(component, await invoke('clear_gemini_key'));
@@ -564,7 +516,7 @@
           { key: 'openDiscord', label: 'Abrir Discord', value: 'nativeApp' },
           { key: 'openFacetime', label: 'Abrir FaceTime', value: 'nativeApp' },
           { key: 'openOther', label: 'Otros enlaces', value: 'defaultBrowser' },
-        ], detectNotes: true, detectDesc: true, notify: '5 min', autoJoin: false, hideDeclined: true, focusMin: 25, breakMin: 5, longBreak: 15, autoBreak: true, pauseMeet: true, autoSound: true, volume: 40, track: 'brown', breathTech: 'coherente', breathSound: true, breathCycles: 6, aiDaily: true, aiTime: 'Al abrir', aiSuggest: true, aiNotes: true, readMail: false, svcCal: true, svcTasks: false, svcGemini: false, svcFactorial: false, svcClickup: false, chatUi: 'Ventana', shortcut: '⌥ ⌘ Espacio', bubbleAvatar: false },
+        ], detectNotes: true, detectDesc: true, notify: '5 min', autoJoin: false, hideDeclined: true, focusMin: 25, breakMin: 5, longBreak: 15, autoBreak: true, pauseMeet: true, autoSound: true, volume: 40, track: 'brown', breathTech: 'coherente', breathSound: true, breathCycles: 6, aiDaily: true, aiTime: 'Al abrir', aiSuggest: true, aiNotes: true, readMail: false, svcCal: true, svcTasks: false, svcGemini: false, siteUrl: 'https://website.test', chatUi: 'Ventana', shortcut: '⌥ ⌘ Espacio', bubbleAvatar: false },
         agendaToday: [], agendaDays: [], taskItems: [], clickupItems: [], clickupGroups: [], noteItems: [], calendars: [], suggestions: [],
         nextTitle: 'Conecta tu cuenta', nextMeta: 'Google Calendar', nextColor: 'rgba(255,255,255,.18)', nextAbbr: '·', nextJoinUrl: '', showNext: true,
         mode: 'focus', running: false, remainingSecs: 25 * 60, durationSecs: 25 * 60, session: 1,
@@ -574,7 +526,7 @@
         aiOpen: false, aiSummary: '', aiLoading: false, aiAsking: false, aiDraft: '', aiChat: [],
         chatOpen: false,
         booting: false, signingIn: false,
-        draft: '', factorialDraft: '', clickupDraft: '', geminiDraft: '', taskAdding: false, taskHistory: false, freshTaskId: null, taskPulse: null, statusMenu: null, geminiKeySet: false, factorialKeySet: false, clickupKeySet: false, geminiKeyMask: '', factorialKeyMask: '', clickupKeyMask: '', clickupLoading: false, oauthConfigured: false,
+        draft: '', geminiDraft: '', taskAdding: false, taskHistory: false, freshTaskId: null, taskPulse: null, statusMenu: null, geminiKeySet: false, siteConnected: false, siteUrl: '', geminiKeyMask: '', clickupLoading: false, oauthConfigured: false,
         shortcutRecording: false,
         mcpUrl: '', mcpToken: '', mcpPrompt: '',
         appVersion: '0.1.0', updateAvailable: false, updateVersion: '', updateNotes: '',
@@ -894,8 +846,7 @@
               toggle('svcCal', 'Google Calendar', 'Reuniones y enlaces', off),
               toggle('svcTasks', 'Google Tasks', 'Listas y tareas', off),
               toggle('svcGemini', 'Gemini', state.geminiKeySet ? 'Clave guardada en el llavero' : 'Falta la clave de API', off),
-              toggle('svcFactorial', 'Factorial', state.factorialKeySet ? 'Cumpleaños, ausencias y fichaje' : 'Falta la clave de API'),
-              toggle('svcClickup', 'ClickUp', state.clickupKeySet ? 'Tareas asignadas y tiempo de enfoque' : 'Falta la clave de API'),
+              { label: 'PixelPay', sub: state.siteConnected ? 'Desarrollo, Directorio y fichaje' : (state.connected ? 'Falta conectar el sitio tras Google' : 'Entra con Google para conectar'), value: state.siteConnected ? 'Conectado' : 'Pendiente' },
             ] },
             { title: 'Chat', note: 'Ventana abre Google Chat en Ritmo. Navegador lo abre en el navegador.', rows: [
               choice('chatUi', 'Cómo se abre', ['Ventana', 'Navegador']),
@@ -915,29 +866,8 @@
               }),
               ...(state.geminiKeySet ? [{ isButton: true, label: 'Quitar clave', sub: '', value: 'Quitar', btnColor: '#ff6961', action: () => Ritmo.clearGeminiKey(this) }] : []),
             ] },
-            { title: 'Factorial', note: 'La clave es de la empresa. Ritmo busca tu ficha con el correo de Google.', rows: [
-              { isButton: true, label: 'Cómo obtenerla', sub: 'La crea un administrador en Factorial', value: 'Abrir', btnColor: '#0a84ff', action: () => Ritmo.openKeysGuide(this, 'factorial') },
-              secretField({
-                stored: state.factorialKeySet,
-                mask: state.factorialKeyMask,
-                draft: state.factorialDraft,
-                placeholder: 'Clave de Factorial',
-                draftKey: 'factorialDraft',
-                save: () => Ritmo.setFactorialKey(this),
-              }),
-              ...(state.factorialKeySet ? [{ isButton: true, label: 'Quitar clave', sub: '', value: 'Quitar', btnColor: '#ff6961', action: () => Ritmo.clearFactorialKey(this) }] : []),
-            ] },
-            { title: 'ClickUp', note: 'Si hay varios espacios de trabajo, Ritmo usa el primero.', rows: [
-              { isButton: true, label: 'Cómo obtenerla', sub: 'Es el token personal de tu usuario', value: 'Abrir', btnColor: '#0a84ff', action: () => Ritmo.openKeysGuide(this, 'clickup') },
-              secretField({
-                stored: state.clickupKeySet,
-                mask: state.clickupKeyMask,
-                draft: state.clickupDraft,
-                placeholder: 'Clave de ClickUp',
-                draftKey: 'clickupDraft',
-                save: () => Ritmo.setClickupKey(this),
-              }),
-              ...(state.clickupKeySet ? [{ isButton: true, label: 'Quitar clave', sub: '', value: 'Quitar', btnColor: '#ff6961', action: () => Ritmo.clearClickupKey(this) }] : []),
+            { title: 'PixelPay', note: 'Tras entrar con Google, Ritmo abre una sesión en el sitio. No hay clave que pegar.', rows: [
+              { label: 'Sitio', sub: state.siteUrl || 'https://website.test', value: state.siteConnected ? 'Conectado' : 'Sin conectar' },
             ] },
           ],
           calendario: [
@@ -1224,10 +1154,10 @@
             const title = (state.draft || '').trim();
             if (title) Ritmo.addTask(this, title);
           },
-          showClickup: !!(state.p && state.p.svcClickup),
+          showClickup: !!state.siteConnected,
           clickupCount: (state.clickupItems || []).length,
           clickupLoading: !!state.clickupLoading,
-          clickupEmpty: !!(state.p && state.p.svcClickup) && !state.clickupLoading && !(state.clickupItems || []).length,
+          clickupEmpty: !!state.siteConnected && !state.clickupLoading && !(state.clickupItems || []).length,
           statusMenuOpen: !!(state.statusMenu && state.statusMenu.taskId),
           closeStatusMenu: () => this.setState({ statusMenu: null }),
           clickupGroups: (state.clickupGroups || []).map((group) => ({

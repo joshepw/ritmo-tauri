@@ -5,9 +5,6 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::{AppError, SecretPort};
 
-pub const FACTORIAL_KEY: &str = "factorial-api-key";
-pub const CLICKUP_KEY: &str = "clickup-api-key";
-
 /// First characters of a stored key, then a fixed mask. The rest of the secret stays in the keychain.
 pub fn mask_secret(value: &str) -> String {
     let chars: Vec<char> = value.trim().chars().collect();

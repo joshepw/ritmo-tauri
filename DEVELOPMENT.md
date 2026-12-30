@@ -25,11 +25,11 @@ Los identificadores del código están en inglés. El texto que ve la persona es
 
 ## Capas
 
-`lib.rs` solo compone: plugins, bandeja, atajo y el registro de comandos. Cada comando traduce un caso de uso y un error. El caso de uso habla con un puerto (`Calendar`, `TaskList`, `Notes`, `Chat`, `Assistant`, `Account`, `Clock`). Google, el llavero, el store y el reloj del sistema son adaptadores. Los tests cubren el armado del día, los filtros, el parser de enlaces y el Pomodoro con adaptadores falsos. La vista no tiene tests de Rust.
+`lib.rs` solo compone: plugins, bandeja, atajo y el registro de comandos. Cada comando traduce un caso de uso y un error. El caso de uso habla con un puerto (`Calendar`, `TaskList`, `Notes`, `Chat`, `Assistant`, `Account`, `Clock`). Google, el sitio PixelPay, el llavero, el store y el reloj del sistema son adaptadores. Los tests cubren el armado del día, los filtros, el parser de enlaces, el mapeo de tareas y eventos del sitio, y el Pomodoro con adaptadores falsos. La vista no tiene tests de Rust.
 
 ```
 ui/index.html  →  ui/bridge.js  →  commands  →  application  →  domain ports
-                                                              →  Google, llavero, store
+                                                              →  Google, sitio, llavero, store
 ```
 
 El reloj de la barra lo actualiza Rust cada segundo, también con el panel cerrado. La UI escucha `ritmo-tick` y `ritmo-snapshot`.
@@ -40,9 +40,27 @@ Hace falta un cliente OAuth de tipo Desktop en Google Cloud. Si la cuenta es de 
 
 Copia `src-tauri/google.client.example.json` a `src-tauri/google.client.json` (ese archivo no se versiona) y pon el client id. El client secret es opcional en un cliente de escritorio; si Google lo entrega, va en el mismo JSON. También valen las variables `RITMO_GOOGLE_CLIENT_ID` y `RITMO_GOOGLE_CLIENT_SECRET`, o el mismo JSON en el directorio de configuración de la app.
 
-El id de cliente no es un secreto. El refresh token sí: queda en el llavero del sistema, servicio `app.ritmo.desktop`, cuenta `google-refresh`. No entra al binario ni al store. El store (`ritmo.json`) guarda preferencias, la sesión del Pomodoro, notas, la cuenta sin tokens, los `syncToken` y la última agenda.
+El id de cliente no es un secreto. El refresh token y el `id_token` sí: quedan en el llavero del sistema, servicio `app.ritmo.desktop`, cuentas `google-refresh` y `google-id-token`. Tras el login, Ritmo envía el `id_token` a `POST /ritmo/session` y guarda el token de dispositivo en `ritmo-device`. El `id_token` se renueva con el refresh cuando caduca. Cerrar la sesión de Google revoca el dispositivo. No entran al binario ni al store. El store (`ritmo.json`) guarda preferencias, la sesión del Pomodoro, notas, la cuenta sin tokens, los `syncToken` y la última agenda.
 
 La sesión usa PKCE y un redirect a `127.0.0.1`. Ritmo abre el navegador y espera el código. Una sola cuenta: «Agregar otra cuenta» lo dice y no simula una segunda sesión.
+
+## Sitio PixelPay
+
+La URL base es configurable. En local vale `https://website.test`. `RITMO_SITE_URL` pisa la preferencia `siteUrl`.
+
+Con el token de dispositivo, Ritmo llama:
+
+- `POST /ritmo/session` con `id_token`. La respuesta trae `token` (o `device_token`). La config de Reverb se ignora en este cliente.
+- `DELETE /ritmo/session` al cerrar la sesión de Google.
+- `GET /ritmo/me`
+- `GET /ritmo/tasks` — tareas abiertas agrupadas por espacio y proyecto, o una lista plana.
+- `GET /ritmo/tasks/{task}` — preview y, si puede, la lista `statuses`.
+- `POST /ritmo/tasks/{task}/status` con `status`, o con `complete: true` para cerrarla.
+- `POST /ritmo/tasks/{task}/time` con `started_at`, `ended_at` y `source=pomodoro`.
+- `GET /ritmo/people` — personas con cumpleaños y ausencias aprobadas.
+- `GET /ritmo/clock` y `POST /ritmo/clock` con el intervalo del enfoque y `source=ritmo`.
+
+Los identificadores de tarea llevan el prefijo `site:`. En Hoy, Desarrollo muestra las tareas asignadas y el Directorio pone cumpleaños y ausencias en la agenda. Al cerrar un enfoque, el tiempo va a la tarea y el intervalo al reloj del sitio. Los avisos por Reverb no entran en este cliente.
 
 ## Qué hace cada servicio
 
@@ -80,7 +98,7 @@ Para publicar: sube la versión en `tauri.conf.json`, `Cargo.toml` y `package.js
 
 Con Ritmo abierto, otros agentes se conectan a `http://127.0.0.1:47321/mcp`. Preferencias → General → Agentes muestra el token y un prompt listos para copiar. La misma ficha queda en `mcp.json`, dentro de la carpeta de configuración de la app. El servidor solo escucha en localhost y exige `Authorization: Bearer <token>`.
 
-Desde ahí se lee la agenda, las tareas, las notas y el pomodoro, y se llega a ClickUp, a los enlaces de reunión y a Gemini. Las claves no salen de Ritmo. Un ejemplo para Cursor:
+Desde ahí se lee la agenda, las tareas, las notas y el pomodoro, y se llega a Desarrollo, a los enlaces de reunión y a Gemini. Las claves y el token del sitio no salen de Ritmo. Un ejemplo para Cursor:
 
 ```json
 {

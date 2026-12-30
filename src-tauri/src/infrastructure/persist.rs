@@ -25,18 +25,14 @@ pub struct Persisted {
     /// The welcome window stays a normal app until this is true.
     #[serde(default)]
     pub setup_complete: bool,
-    #[serde(default)]
-    pub factorial_events: Vec<CalendarEvent>,
-    #[serde(default)]
-    pub clickup_tasks: Vec<TaskItem>,
+    #[serde(default, alias = "factorialEvents")]
+    pub directory_events: Vec<CalendarEvent>,
+    #[serde(default, alias = "clickupTasks")]
+    pub desarrollo_tasks: Vec<TaskItem>,
     #[serde(default)]
     pub work_logs: Vec<WorkLog>,
-    #[serde(default)]
-    pub factorial_employee_id: Option<String>,
-    #[serde(default)]
-    pub clickup_team_id: Option<String>,
-    #[serde(default)]
-    pub clickup_statuses: HashMap<String, crate::infrastructure::clickup::StatusCache>,
+    #[serde(default, alias = "clickupStatuses")]
+    pub site_statuses: HashMap<String, crate::infrastructure::site::StatusCache>,
 }
 
 pub fn load(app: &AppHandle) -> Persisted {

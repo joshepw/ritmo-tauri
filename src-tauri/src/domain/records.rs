@@ -47,10 +47,10 @@ pub struct TaskItem {
     pub list_id: String,
     #[serde(default)]
     pub clickup_list: String,
-    /// Carpeta o espacio de ClickUp. Las listas de un mismo grupo comparten estados.
+    /// Proyecto o espacio de Desarrollo. Las tareas de un mismo grupo comparten estados.
     #[serde(default)]
     pub clickup_group: String,
-    /// Id de la tarea padre en ClickUp, con el prefijo `clickup:`. Vacío si es una tarea raíz.
+    /// Id de la tarea padre, con el prefijo `site:`. Vacío si es una tarea raíz.
     #[serde(default)]
     pub clickup_parent: String,
     #[serde(default)]
@@ -85,8 +85,10 @@ pub struct WorkLog {
     pub ended_at: DateTime<Local>,
     #[serde(default)]
     pub task_id: Option<String>,
-    pub factorial: bool,
-    pub clickup: bool,
+    #[serde(alias = "factorial")]
+    pub clock: bool,
+    #[serde(alias = "clickup")]
+    pub task: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -173,6 +175,10 @@ pub fn event_link(event: &CalendarEvent, detect_description: bool) -> MeetingLin
         return MeetingLink::none();
     }
     detect_meeting(&text)
+}
+
+fn is_directory_event(event: &CalendarEvent) -> bool {
+    event.event_type == "directory" || event.event_type == "factorial"
 }
 
 fn is_working_location(event: &CalendarEvent) -> bool {
@@ -290,7 +296,7 @@ pub fn build_agenda_with(
         .rev()
         .find(|event| {
             !event.all_day
-                && event.event_type != "factorial"
+                && !is_directory_event(event)
                 && event.start <= now
                 && event.end > now
         })
@@ -341,7 +347,7 @@ pub fn build_agenda_with(
         !event.all_day
             && !event.declined
             && event.end > now
-            && event.event_type != "factorial"
+            && !is_directory_event(event)
     });
     let next = match next_event {
         Some(event) => present_next(now, event, prefs, links, links_pending),
@@ -392,20 +398,20 @@ fn present_event(
     links: &HashMap<String, MeetingLink>,
     links_pending: bool,
 ) -> TodayRow {
-    if event.event_type == "factorial" {
+    if is_directory_event(event) {
         return TodayRow {
             is_now: false,
             is_event: true,
             time: "Día".into(),
             title: event.title.clone(),
             past,
-            color: "#ff5a36".into(),
-            prov_name: "Factorial".into(),
-            prov_short: "Factorial".into(),
-            prov_abbr: "F".into(),
-            prov_color: "#ff5a36".into(),
+            color: "#30d158".into(),
+            prov_name: "Directorio".into(),
+            prov_short: "Directorio".into(),
+            prov_abbr: "D".into(),
+            prov_color: "#30d158".into(),
             meta: if event.description.is_empty() {
-                "Factorial".into()
+                "Directorio".into()
             } else {
                 event.description.clone()
             },
@@ -631,18 +637,18 @@ mod tests {
     }
 
     #[test]
-    fn factorial_days_show_up_without_becoming_the_next_meeting() {
+    fn directory_days_show_up_without_becoming_the_next_meeting() {
         let now = at(28, 13, 0);
-        let mut birthday = event("factorial:birthday", 0, 60, "Cumpleaños", false);
+        let mut birthday = event("directory:birthday", 0, 60, "Cumpleaños", false);
         birthday.title = "Tu cumpleaños".into();
         birthday.all_day = true;
-        birthday.event_type = "factorial".into();
+        birthday.event_type = "directory".into();
         birthday.start = at(28, 0, 0);
         birthday.end = at(29, 0, 0);
         let meeting = event("daily", 15, 30, "https://meet.google.com/abc-defg-hij", false);
         let view = build_agenda(now, &[birthday, meeting], &Preferences::default(), true);
         let row = view.today.iter().find(|row| row.title == "Tu cumpleaños").unwrap();
-        assert_eq!(row.prov_name, "Factorial");
+        assert_eq!(row.prov_name, "Directorio");
         assert!(!row.can_join);
         assert_eq!(row.time, "Día");
         assert_eq!(view.next.title, "daily");
